@@ -230,3 +230,14 @@ test('oversized legacy update bridges fail before drafting or uploading', async 
     await assert.rejects(createDraft({...mock, context, prNumber: 7, directory}), /32 MiB/);
     assert.equal(mock.writes.length, 0);
 });
+
+test('manual DEV build never prepares release tags or draft metadata', async () => {
+    const {prepare} = require('./metadata.cjs');
+    for (const dev of [true, 'true']) {
+        const outputs = {};
+        await prepare({github: {}, context: {...context, eventName: 'workflow_dispatch', payload: {inputs: {platform: 'all', dev_arm64: dev}}}, core: {setOutput: (key, value) => { outputs[key] = value; }}});
+        assert.equal(outputs.version, version);
+        assert.equal(outputs.tag, tag);
+        assert.equal(outputs.release_pr, undefined);
+    }
+});

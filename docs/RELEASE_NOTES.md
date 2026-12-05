@@ -11,6 +11,11 @@ Startup or rendering may fail.
 - Added clearer manual-download guidance when a release cannot be recognized by the update check.
 - Added support for versioned download filenames while retaining compatible download links for older Windows/Linux clients.
 
+## macOS detection and development builds
+
+- Fixed game-tool detection for Steam installations inside the Uptime app bundle, choosing the matching Apple Silicon or Intel runner.
+- Development versions show a clear **DEV BUILD** badge. Final release downloads do not show it.
+
 ## Downloads and licenses
 
 - Main download filenames now include the application version, making downloaded copies easier to identify.

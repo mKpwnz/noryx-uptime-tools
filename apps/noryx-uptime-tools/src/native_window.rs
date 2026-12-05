@@ -10,6 +10,6 @@ pub fn asset_report() -> Result<serde_json::Value> {
     Ok(
         serde_json::json!({"product":"NORYX | Uptime Tools", "version":env!("CARGO_PKG_VERSION"),
         "icon_frames":u16::from_le_bytes([bytes[4], bytes[5]]), "exe_icon_resource":true,
-        "caption":"gpui_integrated_explicit_windows_commands", "style_contract":true, "preview_tools":cfg!(feature = "diagnostics"), "embedded_attributions":crate::licensing::SUMMARY.contains("MIT License"), "license_texts":"release-asset", "license_url":crate::licensing::download_url()}),
+        "caption":"gpui_integrated_explicit_windows_commands", "style_contract":true, "dev_build":crate::build_info::DEV_BUILD, "preview_tools":cfg!(feature = "diagnostics"), "embedded_attributions":crate::licensing::SUMMARY.contains("MIT License"), "license_texts":"release-asset", "license_url":crate::licensing::download_url()}),
     )
 }

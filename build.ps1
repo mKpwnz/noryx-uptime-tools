@@ -106,7 +106,7 @@ try {
     if (-not $assetProcess.WaitForExit(30000)) { $assetProcess.Kill(); throw 'Asset verification timed out.' }
     if ($assetProcess.ExitCode -ne 0) { throw ('Asset verification failed: ' + (Get-Content -LiteralPath $assetError -Raw)) }
     $assets = Get-Content -LiteralPath $assetOutput -Raw | ConvertFrom-Json
-    if (-not $assets.exe_icon_resource -or $assets.icon_frames -ne 7 -or $assets.version -ne $package.version -or (-not $assets.embedded_attributions -or $assets.license_texts -ne 'release-asset' -or $assets.license_url -ne "https://github.com/mKpwnz/noryx-uptime-tools/releases/download/v$($package.version)/noryx-uptime-tools-v$($package.version)-licenses.txt") -or $assets.preview_tools) {
+    if (-not $assets.exe_icon_resource -or $assets.icon_frames -ne 7 -or $assets.version -ne $package.version -or (-not $assets.embedded_attributions -or $assets.license_texts -ne 'release-asset' -or $assets.license_url -ne "https://github.com/mKpwnz/noryx-uptime-tools/releases/download/v$($package.version)/noryx-uptime-tools-v$($package.version)-licenses.txt") -or $assets.preview_tools -or $assets.dev_build) {
         throw 'Public standalone asset/version/notice report does not match the release.'
     }
     $versionInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $PSScriptRoot 'target/release/noryx-uptime-tools.exe'))
@@ -133,7 +133,7 @@ try {
         if (-not $devProcess.WaitForExit(30000)) { $devProcess.Kill(); throw 'Development asset verification timed out.' }
         if ($devProcess.ExitCode -ne 0) { throw 'Development asset verification failed.' }
         $devAssets = Get-Content -LiteralPath $devOutput -Raw | ConvertFrom-Json
-        if (-not $devAssets.preview_tools -or $devAssets.version -ne $package.version) { throw 'Diagnostics must be enabled only in the local development output.' }
+        if (-not $devAssets.preview_tools -or -not $devAssets.dev_build -or $devAssets.version -ne $package.version) { throw 'Diagnostics must be enabled only in the local development output.' }
     }
     Remove-ObsoleteBuilds
     if (-not $PublicOnly) {

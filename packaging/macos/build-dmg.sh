@@ -2,9 +2,17 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
 project_root="$PWD"
-[[ $# -eq 2 ]] || { printf 'Usage: build-dmg.sh [arm64|x64] VERSION\n' >&2; exit 2; }
+[[ $# -ge 2 && $# -le 3 ]] || { printf 'Usage: build-dmg.sh [arm64|x64] VERSION\n' >&2; exit 2; }
 architecture="$1"
 version="$2"
+build_kind="${3:-release}"
+build_suffix=""
+dev_build=false
+case "$build_kind" in
+    release) ;;
+    dev) build_suffix=-dev; dev_build=true ;;
+    *) printf 'Expected release or dev build kind.\n' >&2; exit 2 ;;
+esac
 case "$architecture" in
     arm64) macho_architecture=arm64 ;;
     x64) macho_architecture=x86_64 ;;
@@ -12,13 +20,14 @@ case "$architecture" in
 esac
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
 [[ "$(uname -s)" == Darwin ]] || { printf 'DMG packaging requires macOS.\n' >&2; exit 2; }
-output="$project_root/target/macos/$architecture"
+output="$project_root/target/macos/$architecture$build_suffix"
 bundle="$output/NORYXUptimeTools.app"
 [[ -d "$bundle" && ! -L "$bundle" ]] || { printf 'Expected the checked NORYXUptimeTools.app bundle.\n' >&2; exit 2; }
 codesign --verify --deep --strict "$bundle"
-delivery="$project_root/dist/noryx-uptime-tools-$version-macos-$architecture-dmg"
+[[ "$(plutil -extract NoryxDevBuild raw -o - "$bundle/Contents/Info.plist")" == "$dev_build" ]] || { printf 'Dev/public bundle mismatch.\n' >&2; exit 2; }
+delivery="$project_root/dist/noryx-uptime-tools-$version-macos-$architecture$build_suffix-dmg"
 mkdir -p "$delivery"
-image="$delivery/noryx-uptime-tools-macos-$architecture.dmg"
+image="$delivery/noryx-uptime-tools-macos-$architecture$build_suffix.dmg"
 staging="$(mktemp -d "$output/dmg-stage.XXXXXX")"
 mountpoint="$(mktemp -d "$output/dmg-mount.XXXXXX")"
 mounted=false
@@ -38,12 +47,13 @@ cleanup() {
 trap cleanup EXIT
 ditto "$bundle" "$staging/NORYXUptimeTools.app"
 ln -s /Applications "$staging/Applications"
-hdiutil create -quiet -volname "NORYXUptimeTools-$architecture" -srcfolder "$staging" -format UDZO -fs HFS+ -ov "$image"
+hdiutil create -quiet -volname "NORYXUptimeTools-$architecture$build_suffix" -srcfolder "$staging" -format UDZO -fs HFS+ -ov "$image"
 hdiutil verify "$image"
 hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$image" > "$output/dmg-attach.txt"
 mounted=true
 app="$mountpoint/NORYXUptimeTools.app"
 [[ -x "$app/Contents/MacOS/noryx-uptime-tools" ]]
+[[ "$(plutil -extract NoryxDevBuild raw -o - "$app/Contents/Info.plist")" == "$dev_build" ]]
 [[ "$(lipo -archs "$app/Contents/MacOS/noryx-uptime-tools")" == "$macho_architecture" ]]
 [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" == "$version" ]]
 codesign --verify --deep --strict "$app"
