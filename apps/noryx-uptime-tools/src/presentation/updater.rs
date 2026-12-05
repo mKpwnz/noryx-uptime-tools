@@ -153,16 +153,24 @@ impl Manager {
         cx.notify();
     }
     pub(super) fn header_brand(&self, window: &Window) -> Div {
-        let notice = crate::update::test_mode::active().then(|| {
-            self.ui
-                .badge("LOCAL TEST", false)
-                .text_size(px(8.))
-                .py_0()
-                .px_1()
+        let dev = crate::build_info::DEV_BUILD;
+        let local = crate::update::test_mode::active();
+        let notice = (dev || local).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap_1()
+                .children(dev.then(|| {
+                    self.ui
+                        .badge("DEV BUILD", false)
+                        .variant(noryx_ui::BadgeVariant::Warning)
+                }))
+                .children(local.then(|| self.ui.badge("LOCAL TEST", false)))
                 .into_any_element()
         });
         self.ui.brand(
-            if window.viewport_size().width < px(840.) {
+            if window.viewport_size().width < px(840.) && !crate::build_info::DEV_BUILD {
                 180.
             } else {
                 layout::LIBRARY_HEADER_WIDTH

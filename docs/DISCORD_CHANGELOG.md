@@ -6,6 +6,11 @@
 - Update errors remain readable, with **Copy details** and **Open downloads** for support or manual installation.
 - Clearer guidance when an update cannot be recognized.
 
+## macOS detection and development builds
+
+- Fixed game-tool detection for Steam installations inside the Uptime app bundle, choosing the matching Apple Silicon or Intel runner.
+- Development versions show a clear **DEV BUILD** badge. Final release downloads do not show it.
+
 ## 📦 Downloads
 
 - Download filenames now include the version.

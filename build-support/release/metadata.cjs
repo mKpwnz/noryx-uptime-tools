@@ -51,7 +51,8 @@ async function prepare({github, context, core}) {
     const tag = `v${version}`;
     core.setOutput('version', version);
     core.setOutput('tag', tag);
-    const fullRelease = context.ref === 'refs/heads/release' &&
+    const devBuild = context.payload.inputs?.dev_arm64 === true || context.payload.inputs?.dev_arm64 === 'true';
+    const fullRelease = !devBuild && context.ref === 'refs/heads/release' &&
         (context.eventName === 'push' || context.payload.inputs?.platform === 'all');
     if (!fullRelease) return;
     const pulls = (await github.rest.repos.listPullRequestsAssociatedWithCommit({
