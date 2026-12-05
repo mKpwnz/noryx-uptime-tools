@@ -10,6 +10,10 @@ on:
                 type: choice
                 default: all
                 options: [all, windows, linux, macos, macos-arm64, macos-x64]
+            dev_arm64:
+                description: Build only an ARM64 DEV package; never create a release draft
+                type: boolean
+                default: false
 
 permissions:
     contents: read
@@ -21,7 +25,7 @@ env:
     CARGO_PROFILE_TEST_DEBUG: 0
 
 concurrency:
-    group: tools-build-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.platform || 'all' }}
+    group: tools-build-${{ github.ref }}-${{ inputs.dev_arm64 && 'dev-arm64' || (github.event_name == 'workflow_dispatch' && inputs.platform || 'all') }}
     cancel-in-progress: true
 
 jobs:
@@ -53,6 +57,7 @@ jobs:
     windows:
         needs: prepare
         if: >-
+            !inputs.dev_arm64 &&
             (github.ref == 'refs/heads/release' || github.ref == 'refs/heads/build-test') &&
             (github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'windows')
         runs-on: [self-hosted, windows, mk-runner]
@@ -131,6 +136,7 @@ jobs:
     linux:
         needs: prepare
         if: >-
+            !inputs.dev_arm64 &&
             (github.ref == 'refs/heads/release' || github.ref == 'refs/heads/build-test') &&
             (github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'linux')
         runs-on: [self-hosted, linux, mk-runner]
@@ -191,6 +197,7 @@ jobs:
         needs: prepare
         name: macOS graphics capability
         if: >-
+            !inputs.dev_arm64 &&
             (github.ref == 'refs/heads/release' || github.ref == 'refs/heads/build-test') &&
             (github.event_name == 'push' || contains(fromJSON('["all","macos","macos-arm64","macos-x64"]'), inputs.platform))
         runs-on: [self-hosted, macOS, X64, mk-runner]
@@ -218,6 +225,7 @@ jobs:
         needs: macos_graphics
         name: macOS ${{ matrix.architecture }} (experimental)
         if: >-
+            !inputs.dev_arm64 &&
             (github.ref == 'refs/heads/release' || github.ref == 'refs/heads/build-test') &&
             (github.event_name == 'push' || contains(fromJSON('["all","macos","macos-arm64","macos-x64"]'), inputs.platform))
         strategy:
@@ -295,11 +303,62 @@ jobs:
                   if-no-files-found: ignore
                   retention-days: 3
 
+    dev_arm64:
+        name: macOS ARM64 DEV BUILD
+        needs: prepare
+        if: github.event_name == 'workflow_dispatch' && inputs.dev_arm64
+        runs-on: [self-hosted, macOS, X64, mk-runner]
+        timeout-minutes: 35
+        env:
+            DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+            CARGO_BUILD_JOBS: 3
+        steps:
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+              with:
+                  persist-credentials: false
+                  clean: false
+            - name: Clean dedicated source checkout and keep compiler caches
+              run: |
+                  set -euo pipefail
+                  [[ "$(git rev-parse --show-toplevel)" == "$GITHUB_WORKSPACE" ]]
+                  git clean -ffdx -e /target/
+            - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+              with:
+                  toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+                  components: rustfmt, clippy
+                  targets: aarch64-apple-darwin
+            - name: Build checked ARM64 DEV package
+              id: dev
+              run: |
+                  set -euo pipefail
+                  bash ./build-macos.sh arm64 --dev-build
+                  version="$(jq -er '.packages[] | select(.name == "noryx-uptime-tools") | .version' target/macos/arm64-dev/workspace.json)"
+                  mkdir -p target/actions/dev-arm64
+                  artifact="target/actions/dev-arm64/noryx-uptime-tools-v$version-dev-macos-arm64.dmg"
+                  cp "dist/noryx-uptime-tools-$version-macos-arm64-dev-dmg/noryx-uptime-tools-macos-arm64-dev.dmg" "$artifact"
+                  printf 'artifact=%s\n' "$artifact" >> "$GITHUB_OUTPUT"
+                  jq -n --arg version "$version" --arg commit "$GITHUB_SHA" --arg sha256 "$(shasum -a 256 "$artifact" | cut -d ' ' -f 1)" '{version:$version,source_commit:$commit,architecture:"arm64",dev_build:true,sha256:$sha256,native_arm_runtime_verified:false}' > target/actions/dev-arm64/build.json
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+              with:
+                  path: ${{ steps.dev.outputs.artifact }}
+                  archive: false
+                  if-no-files-found: error
+                  retention-days: 7
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+              with:
+                  name: dev-arm64-validation
+                  path: |
+                      target/actions/dev-arm64/build.json
+                      target/macos/arm64-dev/cross-verification.json
+                      target/macos/arm64-dev/THIRD_PARTY_NOTICES.txt
+                  archive: true
+                  if-no-files-found: error
+                  retention-days: 7
     draft:
         name: Create unpublished release draft
         needs: [prepare, windows, linux, macos]
         if: >-
-            ${{ !cancelled() && github.ref == 'refs/heads/release' &&
+            ${{ !inputs.dev_arm64 && !cancelled() && github.ref == 'refs/heads/release' &&
                 (github.event_name == 'push' || inputs.platform == 'all') &&
                 needs.prepare.result == 'success' && needs.windows.result == 'success' &&
                 needs.linux.result == 'success' && needs.macos.result == 'success' }}

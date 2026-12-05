@@ -28,6 +28,7 @@ if [[ "$public_only" == false ]]; then
 fi
 binary="$CARGO_TARGET_DIR/release/noryx-uptime-tools"
 "$binary" --verify-assets > target/linux/asset-verification.json
+jq -e '.dev_build == false' target/linux/asset-verification.json >/dev/null
 version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { printf 'Invalid release version.\n' >&2; exit 2; }
 destination="dist/noryx-uptime-tools-$version-linux-appimage-x64"

@@ -62,6 +62,10 @@ fn layout(os: DesktopOs) -> Layout {
             cache: "Library/Caches",
             validator: "ModSDK/bin/uptime-mod",
             runners: &[
+                "Uptime.app/Contents/MacOS/bin/aarch64-apple-darwin/sim-runner",
+                "Uptime.app/Contents/MacOS/bin/x86_64-apple-darwin/sim-runner",
+                "Contents/MacOS/bin/aarch64-apple-darwin/sim-runner",
+                "Contents/MacOS/bin/x86_64-apple-darwin/sim-runner",
                 "bin/aarch64-apple-darwin/sim-runner",
                 "bin/x86_64-apple-darwin/sim-runner",
                 "Contents/MacOS/sim-runner",
@@ -104,12 +108,23 @@ pub fn validator(game: &Path) -> PathBuf {
     game.join(layout(host()).validator)
 }
 pub fn runner(game: &Path) -> PathBuf {
-    let paths = layout(host()).runners;
-    paths
-        .iter()
+    runner_for(game, host(), std::env::consts::ARCH)
+}
+fn runner_for(game: &Path, os: DesktopOs, architecture: &str) -> PathBuf {
+    let paths = layout(os).runners;
+    let target = if architecture == "x86_64" {
+        "x86_64-apple-darwin"
+    } else {
+        "aarch64-apple-darwin"
+    };
+    let candidates = paths.iter().filter(|name| {
+        !matches!(os, DesktopOs::MacOs) || !name.contains("-apple-darwin/") || name.contains(target)
+    });
+    let fallback = candidates.clone().next().unwrap_or(&paths[0]);
+    candidates
         .map(|name| game.join(name))
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| game.join(paths[0]))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| game.join(fallback))
 }
 pub fn game_present(game: &Path) -> bool {
     layout(host())
@@ -146,5 +161,75 @@ mod tests {
             "ModSDK/bin/uptime-mod.exe"
         );
         assert_eq!(layout(DesktopOs::Linux).validator, "ModSDK/bin/uptime-mod");
+    }
+}
+
+#[cfg(test)]
+mod macos_runner_tests {
+    use super::*;
+
+    fn root() -> PathBuf {
+        let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/macos-runner-tests");
+        std::fs::create_dir_all(&parent).unwrap();
+        let root = parent
+            .canonicalize()
+            .unwrap()
+            .join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&root).unwrap();
+        root
+    }
+    fn clean(root: &Path) {
+        let parent = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/macos-runner-tests")
+            .canonicalize()
+            .unwrap();
+        assert_eq!(root.parent(), Some(parent.as_path()));
+        assert!(
+            root.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .parse::<uuid::Uuid>()
+                .is_ok()
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    fn file(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"synthetic path fixture; never executed").unwrap();
+    }
+    #[test]
+    fn bundle_install_bundle_root_and_legacy_layout_resolve_native_architecture() {
+        let root = root();
+        for (index, bundle) in ["Uptime.app/Contents/MacOS", "Contents/MacOS", ""]
+            .into_iter()
+            .enumerate()
+        {
+            let game = root.join(format!(
+                "case-{index}/Library/Application Support/Steam/steamapps/common/Uptime"
+            ));
+            let arm = game
+                .join(bundle)
+                .join("bin/aarch64-apple-darwin/sim-runner");
+            let intel = game.join(bundle).join("bin/x86_64-apple-darwin/sim-runner");
+            file(&arm);
+            file(&intel);
+            assert_eq!(runner_for(&game, DesktopOs::MacOs, "aarch64"), arm);
+            assert_eq!(runner_for(&game, DesktopOs::MacOs, "x86_64"), intel);
+        }
+        clean(&root);
+    }
+    #[test]
+    fn missing_native_macos_runner_never_selects_the_other_architecture() {
+        let root = root();
+        let arm = root.join("Uptime.app/Contents/MacOS/bin/aarch64-apple-darwin/sim-runner");
+        file(&arm);
+        let intel = runner_for(&root, DesktopOs::MacOs, "x86_64");
+        assert_ne!(intel, arm);
+        assert!(!intel.exists());
+        let legacy = root.join("Contents/MacOS/sim-runner");
+        file(&legacy);
+        assert_eq!(runner_for(&root, DesktopOs::MacOs, "x86_64"), legacy);
+        clean(&root);
     }
 }
