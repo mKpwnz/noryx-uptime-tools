@@ -5,7 +5,6 @@ use noryx_ui::catalog::{Root, controls::WindowExt};
 pub(super) enum Key {
     Activity(u64),
     Folder,
-    Record(usize),
 }
 struct Body {
     manager: WeakEntity<Manager>,
@@ -15,9 +14,6 @@ impl Render for Body {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.manager
             .update(cx, |this, cx| match self.key {
-                Key::Record(index) => this
-                    .record_dialog(index, window.viewport_size(), cx)
-                    .into_any_element(),
                 Key::Activity(_) => this
                     .activity_body(window.viewport_size(), cx)
                     .into_any_element(),
@@ -34,9 +30,7 @@ impl Manager {
         if self.folder_picker.is_some() {
             Some(Key::Folder)
         } else {
-            self.operation
-                .map(|_| Key::Activity(self.activity_id))
-                .or(self.editor.beta.detail.map(Key::Record))
+            self.operation.map(|_| Key::Activity(self.activity_id))
         }
     }
     pub(super) fn sync_dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -67,14 +61,6 @@ impl Manager {
                             .map(|op| op.title())
                             .unwrap_or("Working")
                             .to_owned(),
-                        Key::Record(index) => this
-                            .editor
-                            .beta
-                            .analysis
-                            .records
-                            .get(index)
-                            .map(|record| record.title.clone())
-                            .unwrap_or_else(|| "Snapshot record details".into()),
                         Key::Folder => {
                             if this
                                 .folder_picker
@@ -144,11 +130,6 @@ impl Manager {
                             let close = close.clone();
                             move |_, _, cx| {
                                 let _ = close.update(cx, |this, cx| {
-                                    if matches!(key, Key::Record(_)) {
-                                        this.editor.beta.detail = None;
-                                        this.editor.beta.part_detail = None;
-                                        cx.notify();
-                                    }
                                     if matches!(key, Key::Folder) {
                                         this.folder_picker = None;
                                         cx.notify();

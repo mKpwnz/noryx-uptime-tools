@@ -156,22 +156,16 @@ impl Manager {
                     .child(state.input.clone())
                     .into_any_element()
             } else {
-                ui.input_frame(
-                    div()
-                        .id(SharedString::from(format!("locked-{}", field.id())))
-                        .flex_1()
-                        .min_w_0(),
-                    false,
-                    false,
-                )
-                .child(ui.input_contents(ui.label(state.accepted.clone(), TEXT, FONT_META)))
-                .into_any_element()
+                ui.label(state.accepted.clone(), TEXT, FONT_BODY)
+                    .flex_1()
+                    .min_w_0()
+                    .into_any_element()
             },
         );
         let buttons: Vec<_> = if state.editing {
             vec![
                 (FieldAction::Reset, "Reset", false),
-                (FieldAction::Save, "Save", true),
+                (FieldAction::Save, "Apply", true),
             ]
         } else if state.changed() {
             vec![
@@ -219,6 +213,9 @@ impl Manager {
                 })
                 .mt_2(),
             )
+            .when(state.changed(), |body| {
+                body.child(ui.meta(format!("Original: {}", state.original)).mt_1())
+            })
             .when_some(state.error.as_ref(), |this, error| {
                 this.child(ui.label(error.clone(), 0xF59290, FONT_META).mt_2())
             })
@@ -279,7 +276,7 @@ impl Manager {
     pub(in crate::presentation) fn editor_draft(&self) -> Result<(String, Option<i64>)> {
         anyhow::ensure!(
             self.editor_ready(),
-            "Confirm every edited field with Save before reviewing"
+            "Confirm every edited field with Apply before reviewing"
         );
         let title = crate::editor::title(&self.editor.fields[Field::Title.index()].accepted)?;
         let cash = &self.editor.fields[Field::Cash.index()];

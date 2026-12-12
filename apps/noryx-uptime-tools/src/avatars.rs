@@ -18,7 +18,7 @@ pub fn cache_directory() -> Option<PathBuf> {
     crate::platform::cache_home().map(|base| base.join("NORYX/SavegameToolbox/workshop"))
 }
 
-fn workshop_id(pack: &Pack) -> Option<u64> {
+pub(crate) fn workshop_id(pack: &Pack) -> Option<u64> {
     for path in std::iter::once(&pack.path)
         .chain(pack.aliases.iter())
         .take(9)

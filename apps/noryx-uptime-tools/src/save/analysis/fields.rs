@@ -240,6 +240,19 @@ impl Analysis {
                 FieldKind::Bool,
             ));
         }
+        if let Ok(policy) = saved.section("staff_policy")
+            && let Some(flag) = get(&policy, "auto_evacuate_stranded").filter(|v| v.is_bool())
+        {
+            self.fields.push(FieldDef::new(
+                "staff:auto-evacuate".into(),
+                Area::Overview,
+                "Automatically evacuate stranded workloads",
+                "staff_policy",
+                vec![Selector::named("auto_evacuate_stranded")],
+                flag.clone(),
+                FieldKind::Bool,
+            ));
+        }
         let unlocked = saved.section("unlocked_services").ok();
         let overrides = saved
             .section("service_control_plane_replica_overrides")
@@ -340,24 +353,6 @@ impl Analysis {
                     );
                     record.fields.push(def.id.clone());
                     self.fields.push(def);
-                }
-                if let Ok(planes) = saved.section("service_control_planes") {
-                    let instances = get(&planes, tag).and_then(Value::as_array);
-                    let count = match get(&planes, tag) {
-                        Some(Value::Array(values)) => values.len().to_string(),
-                        None if planes.as_map().is_some() => "0".into(),
-                        _ => "Unavailable: unsupported saved layout".into(),
-                    };
-                    record
-                        .facts
-                        .push(("Captured control-plane instances".into(), count));
-                    if let Some(instances) = instances {
-                        for instance in instances.iter().take(32) {
-                            if let Some(host) = get(instance, "host_id").and_then(Value::as_u64) {
-                                record.links.push(format!("pool:{host}"));
-                            }
-                        }
-                    }
                 }
                 self.records.push(record);
             }

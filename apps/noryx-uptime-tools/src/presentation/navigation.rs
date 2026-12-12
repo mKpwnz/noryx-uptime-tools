@@ -5,6 +5,7 @@ impl Page {
         &[
             Self::ModManager,
             Self::Sandbox,
+            Self::Explorer,
             Self::Diagnostics,
             Self::Settings,
         ]
@@ -13,6 +14,7 @@ impl Page {
         match self {
             Self::ModManager => ("menu-mods", "Savegame editor", "mods.svg"),
             Self::Sandbox => ("menu-sandbox", "New sandbox", "map-garage.svg"),
+            Self::Explorer => ("menu-explorer", "Mod Explorer", "mods.svg"),
             Self::Settings => ("menu-settings", "Settings", "settings.svg"),
             Self::Diagnostics => ("menu-diagnostics", "Diagnostics", "shield.svg"),
             Self::Updates => ("menu-updates", "Updates", "refresh.svg"),
@@ -25,14 +27,16 @@ impl Manager {
             return;
         }
         self.select.dismiss = true;
-        self.editor.beta.detail = None;
-        self.editor.beta.part_detail = None;
+        self.editor.beta.clear_detail();
         self.focus.focus(window);
         if page == Page::Updates {
             self.show_updates(window, cx);
             return;
         }
         self.open_page(page);
+        if page == Page::Explorer {
+            self.scan_explorer(false, cx);
+        }
         if page == Page::Sandbox && !self.creator.is_loaded() {
             self.load_sandbox_options(cx);
         }
@@ -51,7 +55,7 @@ mod tests {
             .collect();
         assert_eq!(
             visible.len(),
-            if cfg!(feature = "diagnostics") { 4 } else { 3 }
+            if cfg!(feature = "diagnostics") { 5 } else { 4 }
         );
         assert!(visible.last() == Some(&Page::Settings));
         assert!(visible.contains(&Page::ModManager) && !visible.contains(&Page::Updates));

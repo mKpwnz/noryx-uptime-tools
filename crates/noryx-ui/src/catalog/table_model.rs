@@ -2,6 +2,7 @@
 use std::collections::BTreeSet;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
+    Missing,
     Text(String),
     Number(f64),
     Choice(String),
@@ -11,6 +12,7 @@ impl Value {
     pub fn display(&self) -> String {
         match self {
             Self::Text(v) | Self::Choice(v) => v.clone(),
+            Self::Missing => "—".into(),
             Self::Number(v) => format!("{v}"),
             Self::Choices(v) => v.join(", "),
         }
@@ -67,6 +69,7 @@ impl Model {
             anyhow::ensure!(row.len() == columns.len(), "Row/column mismatch");
             for (value, col) in row.iter().zip(&columns) {
                 let valid = match (value, &col.kind) {
+                    (Value::Missing, Kind::Number) => true,
                     (Value::Number(v), Kind::Number) => v.is_finite(),
                     (Value::Text(v), Kind::Text) => v.len() <= 4096,
                     (Value::Choice(v), Kind::Choices(options)) => options.contains(v),
@@ -110,6 +113,16 @@ impl Model {
     pub fn cell(&self, row: usize, col: usize) -> &Value {
         &self.rows[self.visible[row]][col]
     }
+    /// Derive the complete value list before filtering or searching, including hidden rows.
+    pub(super) fn distinct_text(&self, col: usize) -> BTreeSet<&str> {
+        self.rows
+            .iter()
+            .filter_map(|row| match row.get(col) {
+                Some(Value::Text(text)) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
     pub fn filter(&mut self, col: usize, filter: Filter) -> anyhow::Result<()> {
         let column = self
             .columns
@@ -120,6 +133,10 @@ impl Model {
             (Filter::Contains(v) | Filter::Equals(v), Kind::Text) => v.len() <= 256,
             (Filter::AtLeast(v) | Filter::AtMost(v), Kind::Number) => v.is_finite(),
             (Filter::Equals(v), Kind::Number) => v.parse::<f64>().is_ok_and(f64::is_finite),
+            (Filter::Selected(v), Kind::Text) => {
+                let allowed = self.distinct_text(col);
+                v.iter().all(|value| allowed.contains(value.as_str()))
+            }
             (Filter::Selected(v), Kind::Choices(options)) => v.iter().all(|v| options.contains(v)),
             _ => false,
         };
@@ -162,6 +179,8 @@ impl Model {
         if let Some((col, ascending)) = self.order {
             self.visible.sort_by(|a, b| {
                 let order = match (&self.rows[*a][col], &self.rows[*b][col]) {
+                    (Value::Missing, Value::Number(_)) => return std::cmp::Ordering::Greater,
+                    (Value::Number(_), Value::Missing) => return std::cmp::Ordering::Less,
                     (Value::Number(a), Value::Number(b)) => a.total_cmp(b),
                     (a, b) => a.display().cmp(&b.display()),
                 };
@@ -184,7 +203,7 @@ fn matches_filter(value: &Value, filter: &Filter) -> bool {
         Filter::AtLeast(n) => matches!(value,Value::Number(v) if v>=n),
         Filter::AtMost(n) => matches!(value,Value::Number(v) if v<=n),
         Filter::Selected(selected) => match value {
-            Value::Choice(v) => selected.contains(v),
+            Value::Choice(v) | Value::Text(v) => selected.contains(v),
             Value::Choices(values) => values.iter().any(|v| selected.contains(v)),
             _ => false,
         },
@@ -193,6 +212,37 @@ fn matches_filter(value: &Value, filter: &Filter) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn text_selections_use_unique_source_values_and_combine_across_columns() {
+        let columns = ["customer", "server", "type"].map(|id| Column {
+            id: id.into(),
+            label: id.into(),
+            kind: Kind::Text,
+        });
+        let mut rows = (0..512)
+            .map(|i| {
+                vec![
+                    Value::Text(format!("Customer {i}")),
+                    Value::Text(format!("Server {}", i % 4)),
+                    Value::Text(if i % 2 == 0 { "VM" } else { "Database" }.into()),
+                ]
+            })
+            .collect::<Vec<_>>();
+        rows.push(rows[1].clone());
+        let mut m = Model::new(columns.to_vec(), rows).unwrap();
+        assert_eq!(m.distinct_text(0).len(), 512);
+        let pick =
+            |values: &[&str]| Filter::Selected(values.iter().map(|s| s.to_string()).collect());
+        m.filter(0, pick(&["Customer 1", "Customer 2", "Customer 3"]))
+            .unwrap();
+        m.filter(1, pick(&["Server 1", "Server 2"])).unwrap();
+        m.filter(2, pick(&["Database"])).unwrap();
+        assert_eq!(m.visible, [1, 512]);
+        assert_eq!(m.distinct_text(1).len(), 4);
+        assert!(m.filter(1, pick(&["Absent"])).is_err());
+        m.reset_view();
+        assert_eq!(m.row_count(), 513);
+    }
     fn model() -> Model {
         Model::new(
             vec![
@@ -226,6 +276,17 @@ mod tests {
             ],
         )
         .unwrap()
+    }
+    #[test]
+    fn missing_is_never_zero_and_sorts_last_in_either_direction() {
+        let mut m = model();
+        m.rows[0][1] = Value::Missing;
+        for asc in [true, false] {
+            m.sort(1, asc).unwrap();
+            assert_eq!(m.cell(1, 1), &Value::Missing);
+        }
+        m.filter(1, Filter::AtMost(3.)).unwrap();
+        assert_eq!(m.row_count(), 1);
     }
     #[test]
     fn filters_compose_and_numeric_sort_is_not_lexical() {

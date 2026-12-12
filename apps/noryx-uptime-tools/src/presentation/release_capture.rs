@@ -242,8 +242,7 @@ pub(super) fn schedule(handle: ManagerWindow, folder: PathBuf, cx: &mut App) {
                     this.previous_page = None;
                     this.page_started = None;
                     this.select.dismiss = true;
-                    this.editor.beta.detail=None;
-                    this.editor.beta.part_detail=None;
+                    this.editor.beta.clear_detail();
                     let light = matches!(stage,"15-settings-light" | "16-appearance-light" | "17-services-light");
                     this.preferences.appearance=if light {theme::Mode::Light} else {theme::Mode::Dark};
                     this.sync_theme(window,cx);
@@ -278,7 +277,7 @@ pub(super) fn schedule(handle: ManagerWindow, folder: PathBuf, cx: &mut App) {
                     if matches!(stage,"34-record-details"|"35-record-editing"|"36-record-confirmed") {
                         this.editor.section=editor_ui::Section::Beta(save::analysis::Area::Hardware);
                         if let Some(id)=this.editor.beta.table_records[0].first() && let Some(record)=this.editor.beta.analysis.records.iter().position(|record|&record.id==id) {
-                            this.editor.beta.detail=Some(record);
+                            this.open_record(record,window,cx);
                             if let Some(index)=this.editor.beta.analysis.records[record].fields.first().and_then(|id|this.editor.beta.fields.iter().position(|field|&field.definition.id==id)) {
                                 if stage=="35-record-editing" {this.beta_action(index,beta_ui::Action::Edit,window,cx);if let Some(input)=&this.editor.beta.fields[index].input {input.update(cx,|input,cx|input.set_value("Campus application server",cx));}}
                                 if stage=="36-record-confirmed" {this.beta_action(index,beta_ui::Action::Save,window,cx);}
@@ -286,7 +285,7 @@ pub(super) fn schedule(handle: ManagerWindow, folder: PathBuf, cx: &mut App) {
                         }
                     }
                     if matches!(stage,"38-device-part"|"39-part-confirmed") && let Some(device)=this.editor.beta.detail.or_else(||this.editor.beta.table_records[0].first().and_then(|id|this.editor.beta.analysis.records.iter().position(|record| &record.id==id))) {
-                            this.editor.beta.detail=Some(device);
+                            this.open_record(device,window,cx);
                             let id=this.editor.beta.analysis.records[device].id.clone();
                             if let Some(part)=this.editor.beta.analysis.records.iter().position(|record|record.id.starts_with("components:") && record.links.contains(&id)) {
                                 this.editor.beta.part_detail=Some(part);

@@ -143,16 +143,17 @@ impl Manager {
                 .debug_selector(move || format!("device-part-{index}"))
                 .cursor_pointer()
                 .child(ui.badge(name, false).variant(state.variant()))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     if this.is_busy() {
                         return;
                     }
                     if nested {
                         this.editor.beta.part_detail = Some(index);
                     } else {
-                        this.editor.beta.detail = Some(index);
-                        this.editor.beta.part_detail = None;
+                        this.open_record(index, window, cx);
+                        return;
                     }
+                    this.focus.focus(window);
                     this.scroll_to_start(scrollbars::Area::RecordFields);
                     this.scroll_to_start(scrollbars::Area::RecordProperties);
                     cx.notify();

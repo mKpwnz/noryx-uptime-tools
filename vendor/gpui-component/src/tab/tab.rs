@@ -49,106 +49,30 @@ impl Default for TabStyle {
 
 impl TabVariant {
     fn height(&self, size: Size) -> Pixels {
-        match size {
-            Size::XSmall => match self {
-                TabVariant::Underline => px(26.),
-                _ => px(20.),
-            },
-            Size::Small => match self {
-                TabVariant::Underline => px(30.),
-                _ => px(24.),
-            },
-            Size::Large => match self {
-                TabVariant::Underline => px(44.),
-                _ => px(36.),
-            },
-            _ => match self {
-                TabVariant::Underline => px(36.),
-                _ => px(32.),
-            },
-        }
+        size.control_height()
     }
 
     fn inner_height(&self, size: Size) -> Pixels {
-        match size {
-            Size::XSmall => match self {
-                TabVariant::Tab | TabVariant::Outline | TabVariant::Pill => px(18.),
-                TabVariant::Segmented => px(16.),
-                TabVariant::Underline => px(20.),
-            },
-            Size::Small => match self {
-                TabVariant::Tab | TabVariant::Outline | TabVariant::Pill => px(22.),
-                TabVariant::Segmented => px(20.),
-                TabVariant::Underline => px(22.),
-            },
-            Size::Large => match self {
-                TabVariant::Tab | TabVariant::Outline | TabVariant::Pill => px(36.),
-                TabVariant::Segmented => px(28.),
-                TabVariant::Underline => px(32.),
-            },
-            _ => match self {
-                TabVariant::Tab => px(30.),
-                TabVariant::Outline | TabVariant::Pill => px(26.),
-                TabVariant::Segmented => px(24.),
-                TabVariant::Underline => px(26.),
-            },
-        }
+        let inset = match self {
+            TabVariant::Underline | TabVariant::Outline => px(2.),
+            TabVariant::Tab => px(1.),
+            _ => px(0.),
+        };
+        (self.height(size) - inset).max(px(0.))
     }
 
-    /// Default px(12) to match panel px_3, See [`crate::dock::TabPanel`]
     fn inner_paddings(&self, size: Size) -> Edges<Pixels> {
-        let mut padding_x = match size {
+        let padding_x = match size {
             Size::XSmall => px(8.),
             Size::Small => px(10.),
-            Size::Large => px(16.),
+            Size::Large => px(14.),
+            Size::XLarge => px(16.),
             _ => px(12.),
         };
-
-        if matches!(self, TabVariant::Underline) {
-            padding_x = px(0.);
-        }
-
         Edges {
             left: padding_x,
             right: padding_x,
             ..Default::default()
-        }
-    }
-
-    fn inner_margins(&self, size: Size) -> Edges<Pixels> {
-        match size {
-            Size::XSmall => match self {
-                TabVariant::Underline => Edges {
-                    top: px(1.),
-                    bottom: px(2.),
-                    ..Default::default()
-                },
-                _ => Edges::all(px(0.)),
-            },
-            Size::Small => match self {
-                TabVariant::Underline => Edges {
-                    top: px(2.),
-                    bottom: px(3.),
-                    ..Default::default()
-                },
-                _ => Edges::all(px(0.)),
-            },
-            Size::Large => match self {
-                TabVariant::Underline => Edges {
-                    top: px(5.),
-                    bottom: px(6.),
-                    ..Default::default()
-                },
-                _ => Edges::all(px(0.)),
-            },
-            _ => match self {
-                TabVariant::Underline => Edges {
-                    top: px(3.),
-                    bottom: px(4.),
-                    ..Default::default()
-                },
-                _ => Edges::all(px(0.)),
-            },
         }
     }
 
@@ -352,7 +276,7 @@ impl TabVariant {
             },
             TabVariant::Segmented => TabStyle {
                 fg: cx.theme().muted_foreground,
-                bg: cx.theme().tab_bar,
+                bg: cx.theme().transparent,
                 inner_bg: if selected {
                     cx.theme().background
                 } else {
@@ -579,7 +503,6 @@ impl RenderOnce for Tab {
             hover_style = self.variant.disabled(self.selected, cx);
         }
         let inner_paddings = self.variant.inner_paddings(self.size);
-        let inner_margins = self.variant.inner_margins(self.size);
         let inner_height = self.variant.inner_height(self.size);
         let height = self.variant.height(self.size);
 
@@ -596,11 +519,7 @@ impl RenderOnce for Tab {
             .h(height)
             .overflow_hidden()
             .text_color(tab_style.fg)
-            .map(|this| match self.size {
-                Size::XSmall => this.text_xs(),
-                Size::Large => this.text_base(),
-                _ => this.text_sm(),
-            })
+            .text_size(self.size.control_font())
             .bg(tab_style.bg)
             .border_l(tab_style.borders.left)
             .border_r(tab_style.borders.right)
@@ -629,7 +548,6 @@ impl RenderOnce for Tab {
                     .items_center()
                     .justify_center()
                     .overflow_hidden()
-                    .margins(inner_margins)
                     .flex_shrink_0()
                     .map(|this| match self.icon {
                         Some(icon) => {
