@@ -69,6 +69,8 @@ The compatible advanced base is maintained as an attributed Apache-2.0 path patc
 `noryx_ui::icons` provides the shared `Icon` component and typed `IconName` catalogue.
 It is available without the optional advanced-catalog feature. Register the normal
 `noryx_ui::Assets` once; all artwork and category metadata are embedded and work offline.
+Cargo compresses the SVG pack at build time. The first icon lookup expands it
+once in memory, retaining the original bytes and catalogue offsets.
 
 ```rust
 use noryx_ui::icons::{Icon, IconName};

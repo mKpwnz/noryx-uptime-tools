@@ -202,7 +202,7 @@ fn beta_fields_are_locked_staged_and_invalidate_review_on_edit(cx: &mut TestAppC
     draw(&view, cx);
     let save = cx
         .debug_bounds(Box::leak(
-            format!("beta-action-Save-{index}").into_boxed_str(),
+            format!("beta-action-Apply-{index}").into_boxed_str(),
         ))
         .expect("Actual BETA Save control");
     cx.simulate_click(save.center(), Modifiers::default());
@@ -284,7 +284,7 @@ fn beta_enum_popup_dispatches_keyboard_and_stages_only_on_field_save(cx: &mut Te
     }));
     let save = cx
         .debug_bounds(Box::leak(
-            format!("beta-action-Save-{index}").into_boxed_str(),
+            format!("beta-action-Apply-{index}").into_boxed_str(),
         ))
         .unwrap();
     cx.simulate_click(save.center(), Modifiers::default());

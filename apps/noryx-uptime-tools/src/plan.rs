@@ -332,7 +332,7 @@ pub fn automatic_edited_output(source: &Path, title: &str) -> Result<AutoVariant
     anyhow::bail!("Too many edited variants")
 }
 
-fn dependency_range(range: &str) -> Result<VersionReq> {
+pub(crate) fn dependency_range(range: &str) -> Result<VersionReq> {
     ensure!(
         !range.is_empty() && range.len() <= 1024,
         "Invalid dependency version range"

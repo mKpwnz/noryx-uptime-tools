@@ -281,16 +281,25 @@ TaskList::new(id, items) renders up to 64 TaskItems with TaskStatus::{Pending,
 Active, Complete}; .activity(text) adds the current-activity island. Consumers
 provide progress states and labels, without duplicating checklist geometry.
 
+## Tabs
+
+Use `TabBar::segmented()` for compact page sections below the title. The track
+wraps its labels with a 6 px inset on each side. The selected tab uses the
+theme background and accent text. Both underline and segmented tabs use the
+same control heights as buttons (24, 28, 32, 36 and 40 px). The track inset is
+outside the clickable tab height.
+
 ## DataTable row actions and updates
 
-DataTable::row_actions(cx) enables an XS (24 px) Details / edit action column and emits
+DataTable::row_actions(cx) enables an XS (24 px) Open action column and emits
 data_table::RowAction { source_row } for its button or a row double-click.
 source_row indexes the original supplied rows, independent of filters/sort.
-The consumer owns record identity, routing and dialog content.
+The consumer owns record identity, routing and detail content.
 DataTable::replace_rows validates the new rows before mutation and preserves
 column filters/sort/search; search(query,cx) adds bounded case-insensitive search.
-Use the normal shared Dialog for consumer-owned record editing; no domain editor
-or game data belongs in the toolkit.
+Use distinct_filters for text columns with a known set of values. The filter
+shows up to six complete rows and scrolls larger sets. Domain-specific detail
+pages and their navigation belong in the consumer.
 
 
 DataTable::fill_column(index, cx) lets one content column absorb the table's own

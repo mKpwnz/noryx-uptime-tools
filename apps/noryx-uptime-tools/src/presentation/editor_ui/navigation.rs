@@ -144,12 +144,19 @@ impl Manager {
                 )),
         )
         .group(
-            SidebarGroup::new("editor-business", "Business").item(self.editor_nav_item(
-                Section::Beta(Area::Customers),
-                "Customers",
-                IconName::Users,
-                cx,
-            )),
+            SidebarGroup::new("editor-business", "Business")
+                .item(self.editor_nav_item(
+                    Section::Beta(Area::Customers),
+                    "Customers",
+                    IconName::Users,
+                    cx,
+                ))
+                .item(self.editor_nav_item(
+                    Section::Beta(Area::Workloads),
+                    "Workloads",
+                    IconName::Container,
+                    cx,
+                )),
         )
         .group(
             SidebarGroup::new("editor-diagnostics", "Diagnostics").item(self.editor_nav_item(
@@ -175,7 +182,14 @@ impl Manager {
     ) -> SidebarItem {
         let mut item = SidebarItem::new(SharedString::from(format!("editor-nav-{label}")), label)
             .icon(icon)
-            .selected(self.editor.section == section)
+            .selected(
+                self.editor
+                    .beta
+                    .detail
+                    .and_then(|index| self.editor.beta.analysis.records.get(index))
+                    .map_or(self.editor.section, |record| Section::Beta(record.area))
+                    == section,
+            )
             .on_click(
                 cx.listener(move |this, _, window, cx| this.editor_navigate(section, window, cx)),
             );
@@ -201,6 +215,13 @@ impl Manager {
                     .filter(|record| record.area == save::analysis::Area::Network)
                     .count(),
             ),
+            Section::Beta(save::analysis::Area::Workloads) => self
+                .editor
+                .beta
+                .analysis
+                .counts
+                .get("Workload rows")
+                .copied(),
             Section::Beta(save::analysis::Area::Customers) => {
                 self.editor.beta.analysis.counts.get("Customer").copied()
             }
@@ -225,9 +246,19 @@ impl Manager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_busy() || self.editor.section == section {
+        if self.is_busy() {
             return;
         }
+        if self.editor.section == section {
+            if self.editor.beta.detail.is_some() {
+                self.editor.beta.clear_detail();
+                self.select.dismiss = true;
+                self.focus.focus(window);
+                cx.notify();
+            }
+            return;
+        }
+        self.editor.beta.clear_detail();
         self.editor.section = section;
         self.select.dismiss = true;
         self.editor

@@ -1,29 +1,24 @@
-# 🛠️ NORYX | Uptime Tools — v0.1.4
+# 🛠️ NORYX | Uptime Tools v0.1.5
 
-## 🔄 Update fixes
+**Whose workloads are on that server?** Open a server in **Hardware & parts**, switch to **Workloads**, then follow a workload to its customer. You can also start from a customer and see where their workloads landed.
 
-- Fixed downloads stopping with **Download is incomplete** on affected connections.
-- Update errors remain readable, with **Copy details** and **Open downloads** for support or manual installation.
-- Clearer guidance when an update cannot be recognized.
+### 🖥️ Workloads
+- Filter by type, customer or server. Select several at once to compare them.
+- Check reserved vCPU, RAM, disk, IOPS and GPU resources where recorded. Requests and saved placements are shown separately.
 
-## macOS detection and development builds
+### 🔎 Mod Explorer
+- Browse installed mods without opening a save. Pick a mod and search its hardware by name or specs.
+- Rotate, pan and zoom around supported servers and switches in 3D.
+- Check dependencies and conflicts, or continue your search on Steam Workshop. Subscriptions stay in Steam.
 
-- Fixed game-tool detection for Steam installations inside the Uptime app bundle, choosing the matching Apple Silicon or Intel runner.
-- Development versions show a clear **DEV BUILD** badge. Final release downloads do not show it.
+### 🩺 Snapshot diagnostics
+- Trace open incidents to recorded causes and affected customers.
+- Spot replicas that share a rack or availability zone and find devices with worn parts.
+- Change automatic evacuation of stranded workloads when your save supports it.
 
-## 📦 Downloads
+These views use saved data. They don’t show live utilization. Keep a backup and check edited copies in Uptime.
 
-- Download filenames now include the version.
-- Smaller Windows download; complete license texts are a separate release file, available through **Settings → About → View licenses**.
-- Compatible download links remain available for older Windows/Linux clients.
-- Internal improvements.
+**Windows x64** · **Linux x86-64 AppImage** (game integration unverified)
+⚠️ **Both macOS builds are EXPERIMENTAL** — Apple Silicon (ARM64) and Intel (x64). Requires macOS 14+ and Metal. The apps aren’t notarized. Startup or rendering may fail. Manual updates only.
 
-If your older client still cannot update, download the matching file manually, close the old app and replace it. Updating the app does not change your savegames.
-
-## ⚠️ Experimental Mac builds
-
-**BOTH macOS builds — Apple Silicon (ARM64) AND Intel (x64) — are EXPERIMENTAL.** macOS 14+ and Metal required. Not notarized; desktop/game integration unverified. Startup/rendering may fail. Manual updates only.
-
-Windows x64 and Linux AppImage remain available. Native Linux game integration is unverified. Keep backups when editing snapshots.
-
-🔗 [Downloads & full release notes](https://github.com/mKpwnz/noryx-uptime-tools/releases/tag/v0.1.4)
+📥 [Download v0.1.5 and read the full notes](https://github.com/mKpwnz/noryx-uptime-tools/releases/tag/v0.1.5)

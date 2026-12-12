@@ -34,10 +34,10 @@ fn number(record: &Record, key: &str) -> Option<f64> {
 fn result(title: &str, inspected: usize, warnings: usize, detail: String) -> Check {
     Check {
         title: title.into(),
-        status: if inspected == 0 {
-            Status::Unavailable
-        } else if warnings > 0 {
+        status: if warnings > 0 {
             Status::Warning
+        } else if inspected == 0 {
+            Status::Unavailable
         } else {
             Status::Passed
         },
@@ -99,14 +99,7 @@ pub(super) fn build(saved: &Save, analysis: &Analysis) -> Vec<Check> {
     let saturated = fabric.iter().filter(|value| **value == "Yes").count();
     checks.push(result("Saved network saturation",fabric.len(),saturated,format!("{saturated} of {} explicitly recorded fabric flags are saturated. Missing link/capacity data is not inferred.",fabric.len())));
     let references = records.iter().map(|record| record.links.len()).sum();
-    let broken = analysis
-        .findings
-        .iter()
-        .filter(|finding| {
-            finding.title.starts_with("Missing reference")
-                || finding.title == "Duplicate entity identity"
-        })
-        .count();
+    let broken = analysis.reference_errors;
     let mut refs = result(
         "Entity references",
         references,
@@ -115,10 +108,43 @@ pub(super) fn build(saved: &Save, analysis: &Analysis) -> Vec<Check> {
             "{references} stored links checked against decoded identities; {broken} unresolved/duplicate identity findings. Unknown or truncated collections limit this check."
         ),
     );
-    if unsupported > 0 && broken == 0 {
+    if analysis.partial && broken == 0 {
         refs.status = Status::Unavailable;
     }
     checks.push(refs);
+    if analysis.partial
+        && let Some(coverage) = checks.iter_mut().find(|c| c.title == "Inventory coverage")
+    {
+        coverage.status = Status::Unavailable;
+        coverage.detail.push_str(" Coverage is partial.");
+    }
+    let incidents = analysis.incidents.as_ref();
+    let mut incident_check = result(
+        "Open incidents",
+        usize::from(incidents.is_some()),
+        incidents.map_or(0, Vec::len),
+        incidents.map_or_else(
+            || "Incident data is missing or incomplete.".into(),
+            |items| {
+                format!(
+                    "{} unresolved incidents recorded. See Overview for reported causes.",
+                    items.len()
+                )
+            },
+        ),
+    );
+    if let Some(items) = incidents {
+        incident_check.records = items
+            .iter()
+            .filter_map(|i| i.customer.map(|id| format!("customers:{id}")))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+    }
+    checks.push(incident_check);
+    let known = analysis.placements.values().filter(|p| p.complete).count();
+    let shared = analysis.placements.values().filter(|p| p.shared()).count();
+    checks.push(result("Service placement",known,shared,format!("{shared} service control planes share a rack or zone across replicas. Only complete saved placements are evaluated.")));
     let contract: Vec<_> = records
         .iter()
         .flat_map(|record| [fact(record, "breached"), fact(record, "on probation")])
@@ -174,7 +200,7 @@ pub(super) fn build(saved: &Save, analysis: &Analysis) -> Vec<Check> {
 }
 fn attach<'a>(checks: &mut [Check], title: &str, records: impl Iterator<Item = &'a Record>) {
     if let Some(check) = checks.iter_mut().find(|check| check.title == title) {
-        check.records = records.take(8).map(|record| record.id.clone()).collect();
+        check.records = records.map(|record| record.id.clone()).collect();
     }
 }
 fn failed(record: &Record) -> bool {

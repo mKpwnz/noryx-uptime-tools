@@ -37,6 +37,7 @@ actions!(
 enum Page {
     ModManager,
     Sandbox,
+    Explorer,
     Settings,
     Diagnostics,
     Updates,
@@ -47,7 +48,7 @@ impl Page {
         cfg!(feature = "diagnostics")
             || matches!(
                 self,
-                Self::ModManager | Self::Sandbox | Self::Settings | Self::Updates
+                Self::ModManager | Self::Sandbox | Self::Explorer | Self::Settings | Self::Updates
             )
     }
 }
@@ -90,6 +91,7 @@ struct Manager {
     applied_caption: Option<bool>,
     library_page: layout::LibraryPage,
     library_transition: u64,
+    explorer: explorer::Explorer,
     library_search: Entity<input::TextInput>,
     library_query: String,
     mod_status_pending: BTreeSet<PathBuf>,
@@ -122,6 +124,7 @@ fn money(value: Option<f64>) -> String {
 
 fn pretty_id(id: &str) -> String {
     let known = match id {
+        "com.noryx.hardware.arm" => Some("NORYX ARM"),
         "com.noryx.hardware.servers" => Some("NORYX Server Collection"),
         "com.noryx.hardware.network" => Some("NORYX Networking"),
         "com.noryx.gaming" => Some("NORYX Game Hosting"),
@@ -238,6 +241,7 @@ impl Manager {
             applied_caption: None,
             library_page: layout::LibraryPage::Savegames,
             library_transition: 0,
+            explorer: explorer::Explorer::new(cx),
             library_search,
             library_query: String::new(),
             mod_status_pending: BTreeSet::new(),
@@ -383,7 +387,8 @@ impl Manager {
                 }
             }
             let installed = installed?;
-            Ok::<_, anyhow::Error>((path, save, installed, blocks))
+            let analysis = save::analysis::Analysis::read(&save);
+            Ok::<_, anyhow::Error>((path, save, installed, blocks, analysis))
         });
         cx.spawn(async move |this, cx| {
             let result = loading::present_activity(task, minimum_display).await;
@@ -396,7 +401,7 @@ impl Manager {
                 this.operation = None;
                 let attempted = this.pending_save.take();
                 match result {
-                    Ok((path, save, installed, blocks)) => {
+                    Ok((path, save, installed, blocks, analysis)) => {
                         this.selected_save = Some(path);
                         if let Some(entry) = this
                             .discovery
@@ -407,6 +412,7 @@ impl Manager {
                             entry.modded = crate::library::modded_marker(&save);
                         }
                         this.loaded = Some(save);
+                        this.initialize_editor(analysis, cx);
                         this.removal_blocks = blocks;
                         this.installed = installed;
                         this.refresh_dependency_guards();
@@ -658,7 +664,9 @@ mod diagnostics_ui;
 #[path = "presentation/diagnostics_unavailable.rs"]
 mod diagnostics_ui;
 mod editor_ui;
+mod explorer;
 mod folder_picker;
+mod insights;
 mod inventory_ui;
 mod navigation;
 mod notices;
@@ -728,7 +736,13 @@ impl Render for Manager {
                     this.header.release();
                 }),
             )
-            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| {
+                if this.page == Page::Explorer {
+                    this.scan_explorer(true, cx)
+                } else {
+                    this.refresh(cx)
+                }
+            }))
             .on_action(cx.listener(|this, _: &Preview, _, cx| {
                 if this.page == Page::ModManager {
                     this.preview(cx);

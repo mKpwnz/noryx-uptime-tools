@@ -9,6 +9,7 @@ pub(super) fn schedule(
     cx: &mut App,
 ) {
     TextAudit::enable(cx);
+    let tabs_only = std::env::args().any(|arg| arg == "--tabs-only");
     let badges_only = std::env::args().any(|arg| arg == "--badges-only");
     cx.spawn(async move |cx| {
         let result: anyhow::Result<()> = async {
@@ -25,6 +26,7 @@ pub(super) fn schedule(
                         .chain([Section::Settings])
                         .map(move |section| (mode, section))
                 })
+                .filter(|(_, section)| !tabs_only || matches!(section, Section::Advanced(noryx_ui::catalog::Kind::Tabs)))
                 .filter(|(_, section)| !overlays_only && (!badges_only ||
                     matches!(section, Section::Badges | Section::Sidebars | Section::Icons)))
                 .enumerate()
@@ -109,7 +111,7 @@ pub(super) fn schedule(
                         .await?;
                 }
             }
-            if badges_only { return Ok(()); }
+            if badges_only || tabs_only { return Ok(()); }
             for mode in [1, 2] {
                 handle.update(cx, |root, _, cx| {
                     root.view().clone().downcast::<Lab>().expect("Lab").update(cx, |lab, cx| {

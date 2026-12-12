@@ -7,6 +7,7 @@ mod compatibility;
 mod diagnostics;
 mod discovery;
 mod editor;
+mod explorer;
 mod library;
 mod licensing;
 mod native;

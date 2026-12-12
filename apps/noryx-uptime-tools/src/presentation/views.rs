@@ -310,6 +310,7 @@ impl Manager {
     pub(super) fn workspace_page(&self, page: Page, cx: &Context<Self>) -> Div {
         match page {
             Page::ModManager => self.mod_manager_page(cx),
+            Page::Explorer => self.explorer_page(cx),
             Page::Settings => self.settings_page(cx),
             Page::Sandbox => self.creator_page(cx),
             Page::Diagnostics => self.diagnostics_page(cx),

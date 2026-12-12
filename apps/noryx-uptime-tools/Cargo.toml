@@ -16,6 +16,10 @@ diagnostics = []
 preview-tools = ["diagnostics"]
 
 [dependencies]
+wgpu = { version = "25.0.2", default-features = false, features = ["dx12", "vulkan", "metal", "wgsl"] }
+pollster = "0.2.5"
+bytemuck = "1.25.2"
+glam = "0.30"
 noryx-uptime-ui = { path = "../../crates/noryx-uptime-ui" }
 noryx-ui = { path = "../../crates/noryx-ui", features = ["catalog"] }
 anyhow = "1.0.105"

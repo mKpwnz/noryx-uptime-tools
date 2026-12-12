@@ -7,7 +7,11 @@ description = "Shared NORYX desktop components and interaction primitives"
 [features]
 catalog = ["dep:gpui-component"]
 
+[build-dependencies]
+miniz_oxide = "=0.8.9"
+
 [dependencies]
+miniz_oxide = "=0.8.9"
 unicode-segmentation = "=1.13.3"
 gpui-component = { version = "=0.5.1", optional = true, default-features = false }
 pulldown-cmark = { version = "=0.13.6", default-features = false }

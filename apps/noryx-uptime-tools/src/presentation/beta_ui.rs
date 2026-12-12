@@ -16,26 +16,32 @@ pub(super) struct State {
     pub analysis: Analysis,
     pub fields: Vec<FieldState>,
     pub query: Entity<input::TextInput>,
+    check_page: BTreeMap<String, usize>,
     expanded: BTreeSet<String>,
+    pub(super) history: Vec<super::inventory_ui::Location>,
+    pub(super) detail_tab: usize,
+    pub(super) workload_sources: [Option<usize>; 2],
     pub(super) detail: Option<usize>,
     pub(super) part_detail: Option<usize>,
     pub(super) detail_focus: FocusHandle,
-    pub(super) tables: [Entity<noryx_ui::catalog::data_table::DataTable>; 3],
-    pub(super) table_records: [Vec<String>; 3],
+    pub(super) tables: [Entity<noryx_ui::catalog::data_table::DataTable>; 6],
+    pub(super) table_records: [Vec<String>; 6],
     pub(super) table_query: String,
 }
 impl State {
     pub fn new(window: &mut Window, cx: &mut Context<Manager>) -> Self {
-        let query = cx.new(|cx| {
-            input::TextInput::new(cx, "")
-                .with_placeholder("Search name, ID, type or saved properties…")
-        });
+        let query =
+            cx.new(|cx| input::TextInput::new(cx, "").with_placeholder("Search visible columns…"));
         cx.observe(&query, |_, _, cx| cx.notify()).detach();
         Self {
             analysis: Analysis::default(),
             fields: Vec::new(),
             query,
+            check_page: BTreeMap::new(),
             expanded: BTreeSet::new(),
+            history: Vec::new(),
+            detail_tab: 0,
+            workload_sources: [None; 2],
             detail: None,
             part_detail: None,
             detail_focus: cx.focus_handle(),
@@ -61,6 +67,7 @@ impl State {
             .collect();
         self.analysis = analysis;
         self.populate_tables(cx);
+        self.check_page.clear();
         self.expanded.clear();
         self.query.update(cx, |input, cx| input.set_value("", cx));
     }
@@ -88,9 +95,16 @@ impl State {
             .filter(|field| field.accepted != field.definition.original)
             .map(|field| {
                 format!(
-                    "{} [{}]: {} → {}",
+                    "{}{}: {} → {}",
+                    self.analysis
+                        .records
+                        .iter()
+                        .find(
+                            |r| r.area != Area::Services && r.fields.contains(&field.definition.id)
+                        )
+                        .map(|r| format!("{} · ", r.title))
+                        .unwrap_or_default(),
                     field.definition.label,
-                    field.definition.id,
                     field.definition.input(&field.definition.original),
                     field.definition.input(&field.accepted)
                 )
@@ -272,26 +286,20 @@ impl Manager {
                     .into_any_element(),
             }
         } else {
-            ui.input_frame(
-                div()
-                    .id(SharedString::from(format!("beta-locked-{index}")))
-                    .flex_1()
-                    .min_w_0(),
-                false,
-                false,
-            )
-            .child(ui.input_contents(ui.label(
+            ui.label(
                 crate::save::analysis::text(&field.accepted),
                 TEXT,
-                FONT_META,
-            )))
+                FONT_BODY,
+            )
+            .flex_1()
+            .min_w_0()
             .into_any_element()
         };
         row = row.child(contents);
         let actions = if field.editing {
             vec![
                 (Action::Reset, "Reset", false),
-                (Action::Save, "Save", true),
+                (Action::Save, "Apply", true),
             ]
         } else if field.accepted != field.definition.original {
             vec![
@@ -321,6 +329,15 @@ impl Manager {
                     .font_weight(FontWeight::MEDIUM),
             )
             .child(row)
+            .when(field.definition.original != field.accepted, |row| {
+                row.child(
+                    ui.meta(format!(
+                        "Original: {}",
+                        save::analysis::text(&field.definition.original)
+                    ))
+                    .mt_1(),
+                )
+            })
             .when_some(field.error.as_ref(), |this, error| {
                 this.child(ui.label(error.clone(), 0xF59290, FONT_META).mt_2())
             })
@@ -347,8 +364,12 @@ impl Manager {
             ),
             Area::Network => ("Network", "Saved links, devices and network configuration."),
             Area::Customers => (
-                "Customers & workloads",
-                "Saved customer and workload records with supported editable policies and names.",
+                "Customers",
+                "Open a customer to inspect workloads, placement, service targets and contracts.",
+            ),
+            Area::Workloads => (
+                "Workloads",
+                "Saved instances and customer requests. Resource columns show the recorded specification, not live usage.",
             ),
             Area::Diagnostics => (
                 "Snapshot diagnostics",
@@ -369,21 +390,7 @@ impl Manager {
 
         let mut body = div().w_full();
         if area == Area::Overview {
-            let mut metrics = div().flex().flex_wrap().gap_2().mb_2();
-            for (kind, count) in &state.analysis.counts {
-                metrics = metrics.child(
-                    ui.island()
-                        .w(px(200.))
-                        .p_4()
-                        .child(ui.meta(kind.clone()))
-                        .child(
-                            ui.label(count.to_string(), TEXT, 24.)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .mt_2(),
-                        ),
-                );
-            }
-            body = body.child(metrics);
+            body = body.child(self.overview(cx));
             if let Some(saved) = &self.loaded
                 && let Ok(cash) = save::cash(saved)
             {
@@ -423,29 +430,80 @@ impl Manager {
                 );
             }
             body=body.child(ui.island().p_4().mb_2().child(summary).child(ui.meta("Offline evidence from the original selected snapshot. Staged edits are not a new simulation. A zero without recorded measurements is unavailable, not healthy.").mt_2()));
-            for check in checks {
+            let mut ordered: Vec<_> = checks.iter().collect();
+            ordered.sort_by_key(|check| match check.status {
+                Status::Warning => 0,
+                Status::Unavailable => 1,
+                Status::Passed => 2,
+            });
+            let by_id: BTreeMap<_, _> = state
+                .analysis
+                .records
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (r.id.as_str(), (i, r)))
+                .collect();
+            for check in ordered {
                 let (label, variant) = match check.status {
                     Status::Passed => ("PASSED", noryx_ui::BadgeVariant::Success),
                     Status::Warning => ("ATTENTION", noryx_ui::BadgeVariant::Warning),
                     Status::Unavailable => ("UNAVAILABLE", noryx_ui::BadgeVariant::Neutral),
                 };
-                for check in checks.iter().filter(|check| !check.records.is_empty()) {
-                    let mut affected = ui.island().p_4().mb_2().child(
-                        ui.label(
-                            format!("{} · affected records", check.title),
-                            TEXT,
-                            FONT_BODY,
-                        )
-                        .font_weight(FontWeight::SEMIBOLD),
-                    );
-                    for id in &check.records {
-                        if let Some((index, record)) = state
-                            .analysis
-                            .records
-                            .iter()
-                            .enumerate()
-                            .find(|(_, record)| &record.id == id)
-                        {
+                let mut panel = ui
+                    .island()
+                    .p_4()
+                    .mb_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                ui.label(check.title.clone(), TEXT, FONT_BODY)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .flex_1(),
+                            )
+                            .child(ui.meta(format!("Inspected · {}", check.inspected)))
+                            .child(ui.badge(label, false).variant(variant)),
+                    )
+                    .child(ui.meta(check.detail.clone()).mt_2());
+                if !check.records.is_empty() {
+                    let page = *state.check_page.get(&check.title).unwrap_or(&0);
+                    let total = check.records.len();
+                    let mut affected = div().mt_2().p_2().rounded(px(4.)).bg(ui.rgb(SURFACE));
+                    if total > 8 {
+                        let mut tools = div().flex().items_center().gap_2().child(
+                            ui.meta(format!(
+                                "Affected records · {}–{} of {total}",
+                                page * 8 + 1,
+                                ((page + 1) * 8).min(total)
+                            ))
+                            .flex_1(),
+                        );
+                        for (name, next, enabled) in [
+                            ("Previous", page.saturating_sub(1), page > 0),
+                            ("Next", page + 1, (page + 1) * 8 < total),
+                        ] {
+                            let title = check.title.clone();
+                            tools = tools.child(
+                                ui.button(
+                                    SharedString::from(format!("diag-{name}-{title}")),
+                                    name,
+                                    false,
+                                    enabled,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.editor.beta.check_page.insert(title.clone(), next);
+                                        cx.notify();
+                                    },
+                                )),
+                            );
+                        }
+                        affected = affected.child(tools);
+                    }
+                    for (ordinal, id) in check.records.iter().enumerate().skip(page * 8).take(8) {
+                        if let Some(&(index, record)) = by_id.get(id.as_str()) {
                             affected = affected.child(
                                 div()
                                     .flex()
@@ -460,7 +518,7 @@ impl Manager {
                                     .child(
                                         ui.button(
                                             SharedString::from(format!(
-                                                "diagnostic-{}-{id}",
+                                                "diagnostic-{}-{ordinal}",
                                                 check.title
                                             )),
                                             "Details",
@@ -468,53 +526,21 @@ impl Manager {
                                             true,
                                         )
                                         .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.editor.beta.detail = Some(index);
-                                                this.editor.beta.part_detail = None;
-                                                this.scroll_to_start(
-                                                    scrollbars::Area::RecordFields,
-                                                );
-                                                this.scroll_to_start(
-                                                    scrollbars::Area::RecordProperties,
-                                                );
-                                                cx.notify();
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.open_record(index, window, cx);
                                             }),
                                         ),
                                     ),
                             );
                         }
                     }
-                    body = body.child(affected);
+                    panel = panel.child(affected);
                 }
-                body = body.child(
-                    ui.island()
-                        .p_4()
-                        .mb_2()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    ui.label(check.title.clone(), TEXT, FONT_BODY)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .flex_1(),
-                                )
-                                .child(ui.badge(label, false).variant(variant)),
-                        )
-                        .child(
-                            ui.meta(format!(
-                                "{} measurements / references inspected",
-                                check.inspected
-                            ))
-                            .mt_1(),
-                        )
-                        .child(ui.meta(check.detail.clone()).mt_2()),
-                );
+                body = body.child(panel);
             }
             body=body.child(ui.island().p_4().mb_2().child(ui.label("Saved findings and source evidence",TEXT,FONT_SECTION)).child(ui.meta("Detailed record-specific condition/power/reference/layout findings follow. Missing sections are explicitly listed; saved mod notices do not imply a dependency failure.").mt_2()));
         }
-        if matches!(area, Area::Overview | Area::Diagnostics) {
+        if area == Area::Diagnostics {
             if state.analysis.findings.is_empty() {
                 body=body.child(ui.island().p_4().child(ui.meta("The implemented checks found no findings. This does not certify complete health.")));
             }
@@ -535,6 +561,7 @@ impl Manager {
                 );
             }
         } else if let Some(service) = service {
+            body = body.child(self.placement(service, cx));
             let record = state
                 .analysis
                 .records
@@ -605,36 +632,6 @@ impl Manager {
                             .child(ui.badge("BETA", false)),
                     )
                     .child(ui.meta(description).mt_2()),
-            )
-            .when(
-                matches!(area, Area::Hardware | Area::Network | Area::Customers),
-                |this| {
-                    this.child(
-                        ui.island()
-                            .p_2()
-                            .child(ui.meta("Search name, ID, model or linked owner").mb_1())
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(div().flex_1().min_w_0().child(state.query.clone()))
-                                    .when(!state.query.read(cx).value().is_empty(), |row| {
-                                        row.child(
-                                            ui.button("clear-beta-search", "Clear", false, true)
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.editor
-                                                        .beta
-                                                        .query
-                                                        .update(cx, |input, cx| {
-                                                            input.set_value("", cx)
-                                                        })
-                                                })),
-                                        )
-                                    }),
-                            ),
-                    )
-                },
             )
             .child(self.scroller(
                 scrollbars::Area::Settings,

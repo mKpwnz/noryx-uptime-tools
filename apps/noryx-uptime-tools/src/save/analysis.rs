@@ -4,7 +4,10 @@ use rmpv::Value;
 use std::collections::BTreeMap;
 pub mod diagnostics;
 pub mod fields;
+mod insights;
+mod workloads;
 pub use fields::{FieldDef, FieldKind, Selector};
+pub use insights::Placement;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Area {
     Overview,
@@ -12,6 +15,7 @@ pub enum Area {
     Hardware,
     Network,
     Customers,
+    Workloads,
     Diagnostics,
 }
 #[derive(Clone)]
@@ -38,6 +42,10 @@ pub struct Analysis {
     pub findings: Vec<Finding>,
     pub counts: BTreeMap<String, usize>,
     pub checks: Vec<diagnostics::Check>,
+    pub placements: BTreeMap<String, Placement>,
+    pub incidents: Option<Vec<insights::Incident>>,
+    pub reference_errors: usize,
+    pub partial: bool,
 }
 pub fn text(value: &Value) -> String {
     match value {
@@ -135,7 +143,6 @@ impl Analysis {
             ("racks", "Rack", Area::Hardware),
             ("components", "Component", Area::Hardware),
             ("customers", "Customer", Area::Customers),
-            ("units", "Workload", Area::Customers),
             ("cables", "Cable", Area::Network),
             ("lags", "Link group", Area::Network),
             ("security_appliances", "Security appliance", Area::Network),
@@ -145,6 +152,18 @@ impl Analysis {
         ] {
             result.inventory(saved, root, None, label, area);
         }
+        for (root, label) in [("work_orders", "Work order"), ("spares", "Spare")] {
+            if let Ok(entries) = saved.section(root)
+                && let Some(n) = entries
+                    .as_map()
+                    .map(Vec::len)
+                    .or_else(|| entries.as_array().map(Vec::len))
+            {
+                result.counts.insert(label.into(), n);
+            }
+        }
+        result.workloads(saved);
+        result.enrich(saved);
         result.integrity(saved);
         result.checks = diagnostics::build(saved, &result);
         result
@@ -158,6 +177,7 @@ impl Analysis {
         area: Area,
     ) {
         let Ok(value) = saved.section(root) else {
+            self.partial = true;
             self.findings.push(Finding {
                 warning: false,
                 title: format!("{label} data unavailable"),
@@ -170,12 +190,16 @@ impl Analysis {
             prefix.push(Selector::named(key));
             match get(&value, key) {
                 Some(value) => value,
-                None => return,
+                None => {
+                    self.partial = true;
+                    return;
+                }
             }
         } else {
             &value
         };
         if !matches!(collection, Value::Map(_) | Value::Array(_)) {
+            self.partial = true;
             self.findings.push(Finding {
                 warning: true,
                 title: format!("Unsupported {label} layout"),
@@ -191,6 +215,7 @@ impl Analysis {
             .unwrap_or(0);
         self.counts.insert(label.into(), count);
         if count > 4096 {
+            self.partial = true;
             self.findings.push(Finding {
                 warning: false,
                 title: format!("{label} preview limited"),
@@ -199,6 +224,7 @@ impl Analysis {
         }
         for (position, object) in all {
             if object.as_map().is_none() {
+                self.partial = true;
                 self.findings.push(Finding {
                     warning: true,
                     title: format!("Unsupported {label} record"),
@@ -207,6 +233,13 @@ impl Analysis {
                 continue;
             }
             let id = get(object, "id")
+                .or_else(|| {
+                    if root == "customers" {
+                        get(get(object, "customer")?, "id")
+                    } else {
+                        None
+                    }
+                })
                 .map(text)
                 .unwrap_or_else(|| position.label());
             let key = format!("{root}:{id}");
@@ -228,7 +261,7 @@ impl Analysis {
                         get(customer, "name").or_else(|| get(customer, "display_name"))
                     })
                     .and_then(Value::as_str)
-                    .map(str::to_owned)
+                    .map(|s| s.chars().take(160).collect())
             })
             .unwrap_or_else(|| format!("{label} {id}"));
             if root == "components" {
@@ -293,6 +326,20 @@ impl Analysis {
                 "block_quality",
                 "nic_team",
                 "wear_factor",
+                "failed_until",
+                "saturated",
+                "length_m",
+                "link_mode",
+                "min_active",
+                "fabric_load_gbps",
+                "wan_egress_gbps",
+                "wan_ingress_gbps",
+                "gpu_mem_used_mb",
+                "ssd_iops_actual",
+                "block_contended",
+                "sla_period_requests_failed",
+                "sla_period_requests_total",
+                "spread_compromise",
             ] {
                 if let Some(value) = get(object, field) {
                     let label = fact_label(field);
@@ -300,7 +347,18 @@ impl Analysis {
                     if let Some(value) = value.as_bool() {
                         record.booleans.insert(label.clone(), value);
                     }
-                    if ["health_pct", "wear_hours", "life_hours"].contains(&field)
+                    if [
+                        "health_pct",
+                        "wear_hours",
+                        "life_hours",
+                        "ingress_gbps",
+                        "egress_gbps",
+                        "cumulative_outage_minutes",
+                        "rps",
+                        "price_multiplier",
+                        "start_u",
+                    ]
+                    .contains(&field)
                         && let Some(number) = value
                             .as_f64()
                             .or_else(|| value.as_i64().map(|value| value as f64))
@@ -323,6 +381,10 @@ impl Analysis {
                     record.links.push(format!("{root_name}:{id}"));
                 }
             }
+            if root == "cables" {
+                insights::cable(&mut record, object);
+            }
+            insights::device(&mut record, object);
             let mount = if root == "modules" {
                 get(object, "mount")
             } else {
@@ -379,6 +441,12 @@ impl Analysis {
                     "archetype_id",
                     "happiness",
                     "requires_fault_isolation",
+                    "requires_multi_az",
+                    "requires_private_segment",
+                    "requires_dedicated_hosts",
+                    "required_region",
+                    "redundancy",
+                    "contract",
                 ] {
                     if let Some(value) = get(customer, field) {
                         record.facts.push((fact_label(field), text(value)));
@@ -402,7 +470,18 @@ impl Analysis {
             }
             if let Some(sku) = get(object, "sku") {
                 for field in [
-                    "id", "name", "vcpu", "mem_mb", "ssd_gb", "nic_gbps", "power_w",
+                    "id",
+                    "name",
+                    "vcpu",
+                    "mem_mb",
+                    "ssd_gb",
+                    "nic_gbps",
+                    "nic_capacity_gbps",
+                    "power_w",
+                    "pack",
+                    "model",
+                    "u_size",
+                    "fabric_capacity_gbps",
                 ] {
                     if let Some(value) = get(sku, field) {
                         record
@@ -502,6 +581,7 @@ impl Analysis {
             if self.records.len() < 16384 && self.fields.len() < 32768 {
                 self.records.push(record);
             } else {
+                self.partial = true;
                 break;
             }
         }
@@ -513,6 +593,7 @@ impl Analysis {
                 .insert(record.id.clone(), record.title.clone())
                 .is_some()
             {
+                self.reference_errors += 1;
                 self.findings.push(Finding {
                     warning: true,
                     title: "Duplicate saved identity".into(),
@@ -527,6 +608,7 @@ impl Analysis {
                         .facts
                         .push(("Linked entity".into(), format!("{name} ({id})")));
                 } else {
+                    self.reference_errors += 1;
                     self.findings.push(Finding{warning:true,title:format!("Missing reference for {}",record.title),detail:format!("Saved reference {id} has no matching decoded entity; check its availability before editing.")});
                 }
             }

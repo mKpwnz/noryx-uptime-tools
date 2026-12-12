@@ -74,6 +74,117 @@ pub(super) fn schedule(handle: ManagerWindow, folder: PathBuf, cx: &mut App) {
                 this.previous_page = None;
                 Ok::<_, anyhow::Error>(())
             })??;
+            #[cfg(feature="dev-build")]
+            if let (Some(root),Some(fixture))=(std::env::var_os("NORYX_AUDIT_MODS"),std::env::var_os("NORYX_AUDIT_SYNTHETIC")){
+                let business = std::env::var_os("NORYX_CUSTOMER_AUDIT").is_some();
+                let catalog=cx.background_spawn(async move {
+                    let path=PathBuf::from(root);
+                    if business && path.join("manifest.json").is_file() {
+                        let package=crate::explorer::Package::read(path,&mut 4096)?;
+                        Ok::<_,anyhow::Error>(crate::explorer::Catalog{packages:vec![package],warnings:vec![]})
+                    } else {
+                        Ok(crate::explorer::Catalog::scan(&[path]))
+                    }
+                }).await?;
+                let saved=save::read(&PathBuf::from(fixture))?;
+                let open_case=catalog.packages.iter().enumerate().find_map(|(i,p)|(p.pack.manifest.id=="com.noryx.opencase.hq").then(||p.models.iter().position(|m|m.id=="nx-oc-swift-1d").map(|j|(i,j))).flatten());
+                let (i,j)=if business {(0,0)} else {catalog.packages.iter().enumerate().find_map(|(i,p)|p.models.iter().position(|m|m.id=="nx-aero-1").map(|j|(i,j))).ok_or_else(||anyhow::anyhow!("No local preview fixture"))?};
+                handle.update(cx,|this,_,cx|{
+                    this.explorer.catalog=catalog;
+                    this.page=Page::Explorer;
+                    this.choose_model(usize::MAX,0,cx);
+                })?;
+                let stages=if business {
+                    &["open-case","customers","customer-workloads","workload-details","workload-metadata","server","server-workloads","customer-profile","customer-back"][..]
+                }else if std::env::var_os("NORYX_STUDIO_AUDIT").is_some(){
+                    &["open-case","workloads","customer-workloads"][..]
+                }else{&["mods","studio","rear","specs","open-case","overview","placement","inventory","network","customers","workloads","checks"][..]};
+                for &stage in stages{
+                    if stage=="open-case" && open_case.is_none(){continue;}
+                    handle.update(cx,|this,window,cx|{
+                        use editor_ui::{Section,Service};
+                        use save::analysis::Area;
+                        TextAudit::clear(cx);
+                        if stage=="studio"{this.choose_model(i,j,cx);}else if stage=="open-case"{if let Some((p,m))=open_case{this.choose_model(p,m,cx);}}else if stage=="rear"{
+                            this.explorer.camera.yaw=std::f32::consts::PI;
+                            this.explorer.camera.pitch=0.;
+                            this.explorer.camera.markers=true;
+                            this.render_model(cx);
+                        }else if stage=="specs"{this.explorer.details=true;}else if stage!="mods"{
+                            this.page=Page::ModManager;
+                            if this.loaded.is_none(){
+                                this.selected_save=Some(this.discovery.saves[0].path.clone());
+                                this.loaded=Some(save::decode(saved.raw.clone())?);
+                                this.sync_editor(cx);
+                            }
+                            let section=match stage{
+                                "placement"=>Section::Service(Service::Databases),
+                                "inventory"=>Section::Beta(Area::Hardware),
+                                "network"=>Section::Beta(Area::Network),
+                                "customers"|"customer-workloads"=>Section::Beta(Area::Customers),
+                                "workloads"=>Section::Beta(Area::Workloads),
+                                "checks"=>Section::Beta(Area::Diagnostics),
+                                _=>Section::Beta(Area::Overview),
+                            };
+                            if stage=="workload-details" {
+                                let key = this.editor.beta.table_records[4].first().ok_or_else(||anyhow::anyhow!("No customer workload"))?;
+                                let index = this.editor.beta.analysis.records.iter().position(|r| &r.id == key).unwrap();
+                                this.open_record(index, window, cx);
+                            } else if stage=="workload-metadata" || stage=="server-workloads" {
+                                this.editor.beta.detail_tab=1;
+                            } else if stage=="server" {
+                                let records = &this.editor.beta.analysis.records;
+                                let unit = &records[this.editor.beta.detail.unwrap()];
+                                let server = records.iter().position(|r| r.id.starts_with("pool:") && unit.links.contains(&r.id))
+                                    .ok_or_else(||anyhow::anyhow!("Synthetic workload has no linked server"))?;
+                                this.open_record(server,window,cx);
+                            } else if stage=="customer-profile" {
+                                this.back_from_record(window,cx);
+                                this.back_from_record(window,cx);
+                                this.editor.beta.detail_tab=1;
+                            } else if stage=="customer-back" {
+                                this.back_from_record(window, cx);
+                            } else {
+                                this.editor_navigate(section,window,cx);
+                            }
+                            if stage=="customer-workloads"{
+                                let records = &this.editor.beta.analysis.records;
+                                let index=records.iter().position(|r|r.area==Area::Customers && records.iter().any(|w| w.area==Area::Workloads && w.links.contains(&r.id)))
+                                    .ok_or_else(||anyhow::anyhow!("No customer with workloads found"))?;
+                                this.open_record(index, window, cx);
+                            }
+                        }
+                        cx.notify();
+                        Ok::<_,anyhow::Error>(())
+                    })??;
+                    let mut ready = false;
+                    for _ in 0..300 {
+                        Timer::after(std::time::Duration::from_millis(100)).await;
+                        ready = handle.update(cx,|this,_,_| !this.explorer.rendering && (stage=="mods" || this.page!=Page::Explorer || this.explorer.image.is_some()))?;
+                        if ready { break; }
+                    }
+                    anyhow::ensure!(ready,"Timed out waiting for {stage}");
+                    Timer::after(std::time::Duration::from_millis(700)).await;
+                    let hwnd=handle.update(cx,|this,window,_|{
+                        if matches!(stage,"customer-workloads"|"customer-profile"|"workload-details"|"workload-metadata"|"server"|"server-workloads"){
+                            let record = this.editor.beta.detail.and_then(|i|this.editor.beta.analysis.records.get(i)).ok_or_else(||anyhow::anyhow!("Missing detail page"))?;
+                            let expected = if stage.starts_with("customer") {save::analysis::Area::Customers} else if stage.starts_with("server") {save::analysis::Area::Hardware} else {save::analysis::Area::Workloads};
+                            anyhow::ensure!(record.area == expected && this.dialog_key.is_none(),"Unexpected detail route");
+                        }
+                        if stage=="customer-back" {
+                            anyhow::ensure!(this.editor.beta.detail.is_none() && this.dialog_key.is_none(),"Failed to return to customer list");
+                        }
+                        if this.page==Page::Explorer && stage!="mods"{
+                            anyhow::ensure!(!this.explorer.rendering && this.explorer.image.is_some(),"Missing studio frame");
+                        }
+                        crate::native_capture::own_window(window)
+                    })??;
+                    let out=folder.join(stage);
+                    std::fs::create_dir(&out)?;
+                    cx.background_spawn(async move{crate::native_capture::capture(hwnd,&out)}).await?;
+                }
+                return Ok(());
+            }
             for (stage, snapshots) in [
                 ("update-available", false),
                 ("savegames", false),
@@ -174,10 +285,10 @@ pub(super) fn schedule(handle: ManagerWindow, folder: PathBuf, cx: &mut App) {
 
 fn demo_update() -> Result<crate::update::Release> {
     crate::update::parse_release(&serde_json::json!({
-        "tag_name": "v0.1.4", "draft": false, "prerelease": false,
+        "tag_name": "v0.1.6", "draft": false, "prerelease": false,
         "body": "# Update preview\n\n- Synthetic layout fixture; never downloaded.",
         "assets": [{ "name": "noryx-uptime-tools.exe", "state": "uploaded",
-            "browser_download_url": "https://github.com/mKpwnz/noryx-uptime-tools/releases/download/v0.1.4/noryx-uptime-tools.exe",
+            "browser_download_url": "https://github.com/mKpwnz/noryx-uptime-tools/releases/download/v0.1.6/noryx-uptime-tools.exe",
             "digest": format!("sha256:{}", "0".repeat(64)), "size": 1024 }]
     }), env!("CARGO_PKG_VERSION"))?.ok_or_else(|| anyhow::anyhow!("Demo update not available"))
 }

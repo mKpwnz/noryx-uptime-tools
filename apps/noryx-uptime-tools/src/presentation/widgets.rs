@@ -2,6 +2,30 @@
 use super::*;
 
 impl Ui {
+    /// Compact metrics shared by hardware previews and snapshot details.
+    pub(super) fn stat_panels(
+        &self,
+        values: impl IntoIterator<Item = (&'static str, String)>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .children(values.into_iter().map(|(name, value)| {
+                div()
+                    .flex_1()
+                    .min_w(px(108.))
+                    .p_2()
+                    .bg(self.rgb(SURFACE))
+                    .rounded(px(4.))
+                    .child(self.meta(name))
+                    .child(
+                        self.label(value, TEXT, FONT_BODY)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+            }))
+    }
+
     pub(super) fn snapshot_badge(
         &self,
         kind: &str,
