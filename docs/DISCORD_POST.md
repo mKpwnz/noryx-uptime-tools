@@ -1,14 +1,14 @@
 # 🛠️ NORYX | Uptime Tools
 
-Edit your Uptime snapshots, manage their hardware mods or create a fresh sandbox.
-
 ## ✨ Tools
 
-- **Savegame editor:** find a run, select a snapshot, edit its title/balance and manage hardware mods.
-- **BETA editor pages:** service unlocks/settings, hardware and installed parts, network, customers and offline diagnostics. Supported fields start locked and require explicit editing.
-- **New sandbox:** choose map, starting money, seed and EDD; connection upgrades follow automatically.
+- **Savegame editor** — edit a snapshot’s title, balance and hardware mods.
+- **Mod Explorer** — search installed mods and preview supported servers and switches in 3D.
+- **Workloads** — follow customers to servers and check reserved CPU, RAM, disk and GPU resources.
+- **BETA editor pages** — service unlocks/settings, hardware and installed parts, network, customers and offline diagnostics.
+- **New sandbox** — choose your map, starting money, seed and EDD. Connection upgrades follow automatically.
 
-Review all confirmed changes together, then save a separate snapshot with a verified backup. Your original stays untouched. Save dates/customer counts help identify snapshots; a clickable hash helps with support.
+Review all confirmed changes together, then save a separate snapshot with a verified backup. Your original stays untouched. Click a snapshot hash to copy it for support.
 
 ## 📥 Download
 
@@ -20,10 +20,10 @@ Review all confirmed changes together, then save a separate snapshot with a veri
 
 ## ⚠️ Good to know
 
-- Current version: **v0.1.4**, for Uptime 0.1.88 and matching native game tools.
+- **v0.1.5** supports Uptime 0.1.88 and matching native game tools.
 - BETA diagnostics inspect saved data, not live performance. Only recognized fields can be edited. Career→Sandbox is not included.
 - New copies/sandboxes are modded. Enable matching mods/versions in Uptime. In-use and required packs are protected.
 - Existing-run hardware packs do not replace scenarios or add customer types. MMR 16×400G remains unavailable.
 - Keep backups and verify the new snapshot in Uptime.
 
-MIT licensed. Complete third-party license texts are available with each release. Community project; not created, verified, supported or endorsed by the Uptime team.
+Independent community project. MIT licensed. Third-party licenses are included with each release.

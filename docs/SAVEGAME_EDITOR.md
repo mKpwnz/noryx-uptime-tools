@@ -1,4 +1,4 @@
-# Savegame editor — v0.1.4
+# Savegame editor — v0.1.5
 
 Choose a savegame and snapshot. Selection becomes active only after a successful read; unsupported/failed reads leave the snapshot list available. A successful selection starts on General. The selected sidebar header includes Last saved.
 
@@ -6,18 +6,19 @@ Choose a savegame and snapshot. Selection becomes active only after a successful
 
 - **General:** snapshot title and exact USD balance, with up to eight decimal places. Balance range is -1 to +1 billion USD.
 - **Mods:** validated hardware-pack additions and unused removals. Dependencies from the effective active/pending manifest graph show Required by protection immediately. SDK version/hash/content validation remains part of Review.
-- **Overview — BETA:** counts, saved balance and diagnostic findings.
+- **Overview — BETA** shows open incidents, recorded causes and affected customers. You can change automatic evacuation of stranded workloads when the save supports it.
 - **Services:** a navigation group containing independent BETA pages for CDN, Databases, Functions, Kubernetes, Load balancers, Object storage and Virtual machines. Each page shows only its own saved settings, unlock and replica configuration directly, without another disclosure.
 - **Hardware & parts — BETA:** search by name, ID, model or linked owner, expand actual details and edit supported device names, component condition/wear and host policies. Components opens the linked parts of a device.
 - **Network — BETA:** supported saved topology information, names, firewall and automatic Layer 3 settings.
 - **Customers — BETA:** saved customer/workload information, supported names, pricing and growth policy.
+- **Workloads — BETA** lists reservations, server placements and unmatched requests. Filter by type, customer and server. This page is read-only.
 - **Snapshot diagnostics — BETA:** known references, unsupported layouts and saved-state findings. Unknown is never assumed healthy.
 
 The editor sidebar groups routes under Snapshot, Services, Infrastructure, Business and Diagnostics. BETA marks individual experimental routes, never a generic BETA Tools group. General remains the initial route. Every new sidebar route is marked BETA. Snapshot diagnostics reads the selected file; it does not enable developer live-process Diagnostics.
 
 ## Editing and saving
 
-Fields start locked. Edit opens one draft; Reset cancels it; Save validates and stages its value; Restore original value removes that staged change. The per-field Save does not write a file.
+Fields start locked. **Edit** opens a draft and **Reset** cancels it. **Apply** validates the value and stages it for review without writing a file. **Restore original value** removes the staged change.
 
 All pages use one Review changes / Save snapshot footer. Review composes confirmed General, BETA and mod changes into one immutable plan. An open draft blocks review/save; any new change invalidates the plan. Save snapshot creates one unique copy with a verified original/metadata backup and receipt, then selects the new snapshot. The source is rechecked and never overwritten.
 
@@ -57,15 +58,17 @@ badges show decoded inventory/customer/network/finding counts where available.
 
 Service access/unlock, control-plane targets and other service options use separate
 settings islands. Boolean values use the same shared switch while locked and editable.
-Use Edit to unlock one field, then Reset or Save; confirmed values still feed the
+Use **Edit** to unlock one field, then **Reset** or **Apply**. Confirmed values feed the
 single Review / Save snapshot pipeline. Scenario-enabled services remain enabled
 by their scenario; supported explicit unlocks can be added to locked services.
 
 Hardware & parts, Network and Customers use the shared typed DataTable. Name,
 type, recorded status and details support
 sorting/filtering; Type offers individual enum choices. Search narrows the rows.
-Open or double-click opens the shared blurred record dialog. Individual
-field locks remain active there. Closing the dialog does not publish drafts.
+Select **Open** or double-click a record to see its detail page. Each field
+stays locked until you choose **Edit**. Use **Back** to return to the list.
+See [Workloads and snapshot analysis](MOD_EXPLORER.md#inspect-a-snapshot)
+for customer and server placement details.
 
 Savegame cards now include the latest snapshot's date and customer count, just
 like snapshot cards. Counts are never added across snapshots. Unknown remains a
@@ -96,16 +99,15 @@ selected snapshot; staging a value does not run a new simulation.
 Checks retain the primitive value type: a text value resembling a number or a
 Yes/No label is not accepted as a measured number/boolean. Affected condition,
 lifetime, state, power, saturation and contract records link directly to the
-shared Details dialog (up to eight examples per check). Editable fields appear
-first; raw saved properties follow. Filter/search state resets for a new snapshot
-without recreating controls during rendering.
+corresponding detail pages. Page through the results for more affected records.
+Filter and search state resets for a new snapshot.
 
 ## Devices and installed parts
 
 The Hardware table contains devices, not individual PSU/fan/disk rows. Its sidebar
-count matches those devices. The device dialog shows one shared semantic badge per
-owned component/module, linked by saved entity identity. Clicking a badge edits
-that part inside the same dialog; field locks and the central Review/Save remain.
+count matches those devices. The device page shows one shared semantic badge per
+owned component/module, linked by saved entity identity. Click a badge to inspect or edit
+that part. Field locks and the central Review/Save actions remain available.
 Unassigned parts stay separately accessible. Actions in table rows use XS (24 px).
 
 Colors describe saved data (and confirmed field drafts), not a live simulation:
@@ -116,11 +118,11 @@ Missing/unsupported values stay neutral grey. Tooltips show the state/condition.
 These presentation thresholds do not replace the engine's behavior or diagnostics.
 
 
-## Record-dialog layout and inventory display
+## Record pages and inventory display
 
-Record dialogs use a full-width installed-parts island and two independent
-columns: editable setting islands on the left, saved properties on the right.
-Their scroll handles are isolated from library/activity viewports. Part labels
+On device pages, **Overview** groups installed parts and editable settings.
+**Details** lists saved properties. On servers, **Workloads** shows the recorded
+placements and lets you open a workload or follow it to a customer. Part labels
 restart per device and type (CPU 1, CPU 2; PSU 1, PSU 2), retaining the actual
 saved identity internally. The table hides record IDs, fills its Details column
 and uses a narrow blue XS Open action without a trailing filler column.

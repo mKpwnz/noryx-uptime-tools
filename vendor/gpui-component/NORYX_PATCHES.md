@@ -60,6 +60,12 @@ Dialog::content_scrollable(bool), default true, allows consumers with independen
 bounded scroll regions to disable the redundant outer scroll layer. Tools uses
 this for record/activity dialogs; native caption-safe overlay behavior is retained.
 
+The shared dialog close button uses the pointer cursor to match clickable controls.
+Keyboard dismissal and close callbacks retain their existing behavior.
+
 TableState::set_column_width updates a validated single column without clearing
 all measured header bounds. Responsive fill columns use this path rather than
 refreshing the complete column catalogue during prepaint.
+
+Tabs follow the shared control height and font through XL. The segmented
+track fits its contents with 6 px insets and retains the original active tab style.

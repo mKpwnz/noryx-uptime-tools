@@ -2,9 +2,15 @@
 
 Edit your Uptime snapshots, manage their hardware mods or create a sandbox with the map, starting money and EDD you choose.
 
-[Downloads](https://github.com/mKpwnz/noryx-uptime-tools/releases/latest) · [v0.1.4 release notes](docs/RELEASE_NOTES.md) · [Roadmap](docs/ROADMAP.md)
+[Downloads](https://github.com/mKpwnz/noryx-uptime-tools/releases/latest) · [v0.1.5 release notes](docs/RELEASE_NOTES.md) · [Roadmap](docs/ROADMAP.md)
 
 **Both macOS builds — Apple Silicon (ARM64) and Intel (x64) — are EXPERIMENTAL.** Startup and game integration are unverified. See the platform notes below before downloading.
+
+## New in v0.1.5
+
+Open **Mod Explorer** to search the installed catalogue without selecting a save. Browse local hardware in 3D and inspect its specifications. Workshop links open Steam’s website. Manage subscriptions in Steam.
+
+Open **Business → Workloads** to follow customers to their servers and check resource reservations. Inspect open incidents on **Overview** and check whether service replicas share a rack or zone. See [the Mod Explorer and workload guide](docs/MOD_EXPLORER.md) for controls, supported files and the limits of offline analysis.
 
 ## One editor for your snapshot
 
@@ -18,7 +24,7 @@ Choose a savegame and snapshot in **Savegame editor**. Its sidebar then shows Ge
 
 ![Snapshot editor with grouped navigation and shared review bar](docs/screenshots/05-savegame-editor.png)
 
-Hardware tables show devices with their parts grouped in the device dialog. Parts have local numbering and saved-condition colors; unknown data stays unknown. Only recognized, validated fields can be edited. Diagnostics inspect saved data and do not simulate live performance.
+Hardware tables show devices with their parts grouped on each device page. Parts have local numbering and saved-condition colors; unknown data stays unknown. Only recognized, validated fields can be edited. Diagnostics inspect saved data and do not simulate live performance.
 
 ![Device details with installed parts and editable properties](docs/screenshots/06-device-details.png)
 
@@ -39,7 +45,7 @@ Choose a map, title, starting money, seed and EDD in **New sandbox**. Starting c
 ## Get started
 
 1. Download your platform's file from [Releases](https://github.com/mKpwnz/noryx-uptime-tools/releases/latest), then run it from a writable folder.
-2. Open **Savegame editor**, choose a run and snapshot, and make your changes. Fields start locked; **Save** beside a field stages that value.
+2. Open **Savegame editor**, choose a run and snapshot, and make your changes. Fields start locked. Choose **Edit**, then **Apply** to stage a value.
 3. Use the central **Review changes**, then **Save snapshot**, to write the new copy. Keep the backup and load the copy in Uptime to verify it.
 4. Or use **New sandbox** to start a fresh world. If game detection fails, check **Settings → Game & mods**.
 
@@ -61,10 +67,10 @@ A compact blue update action appears when a newer version is available. It opens
 
 | Platform | Download | Requirements and limits |
 | --- | --- | --- |
-| Windows x64 | `noryx-uptime-tools-v0.1.4-windows-x64.exe` | DirectX; Uptime 0.1.88 and matching native tools |
-| Linux x86-64 | `noryx-uptime-tools-v0.1.4-linux-x64.AppImage` | glibc 2.39+, Vulkan, X11/Wayland; native Linux game tools. App startup confirmed in an Ubuntu VM; game integration unverified |
-| macOS Apple Silicon | `noryx-uptime-tools-v0.1.4-macos-arm64.dmg` | **EXPERIMENTAL**; macOS 14+, Metal GPU |
-| macOS Intel | `noryx-uptime-tools-v0.1.4-macos-x64.dmg` | **EXPERIMENTAL**; macOS 14+, Metal GPU |
+| Windows x64 | `noryx-uptime-tools-v0.1.5-windows-x64.exe` | DirectX; Uptime 0.1.88 and matching native tools |
+| Linux x86-64 | `noryx-uptime-tools-v0.1.5-linux-x64.AppImage` | glibc 2.39+, Vulkan, X11/Wayland; native Linux game tools. App startup confirmed in an Ubuntu VM; game integration unverified |
+| macOS Apple Silicon | `noryx-uptime-tools-v0.1.5-macos-arm64.dmg` | **EXPERIMENTAL**; macOS 14+, Metal GPU |
+| macOS Intel | `noryx-uptime-tools-v0.1.5-macos-x64.dmg` | **EXPERIMENTAL**; macOS 14+, Metal GPU |
 
 **Both Mac builds are experimental, ad-hoc signed and not Apple-notarized. Desktop/game integration is unverified; startup or rendering may fail.** Packaging checks do not certify a usable Mac desktop session. [Platform details](docs/PLATFORMS.md).
 

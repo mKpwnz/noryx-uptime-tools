@@ -6,7 +6,11 @@ pub use generated::{CATEGORIES, IconName};
 
 /// MIT notice shipped with the embedded icon artwork.
 pub const LICENSE: &str = include_str!("../assets/icons/LICENSE.md");
-const SVG_DATA: &[u8] = include_bytes!("../assets/icons/icons.svgpack");
+// Preserve generated offsets and static slices while keeping the download small.
+static SVG_DATA: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+    let packed = include_bytes!(concat!(env!("OUT_DIR"), "/icons.zlib"));
+    miniz_oxide::inflate::decompress_to_vec_zlib(packed).expect("valid bundled SVG catalogue")
+});
 const PREFIX: &str = "noryx-icons/";
 
 #[derive(Clone, Copy, Debug)]
@@ -159,6 +163,12 @@ impl crate::catalog::controls::IconNamed for IconName {
 mod tests {
     use super::{CATEGORIES, IconName, search};
     use gpui::AssetSource;
+
+    #[test]
+    fn embedded_catalogue_matches_source_bytes() {
+        let original = include_bytes!("../assets/icons/icons.svgpack");
+        assert!(super::SVG_DATA.as_slice() == original.as_slice());
+    }
 
     #[test]
     fn embedded_catalogue_roundtrips_and_has_valid_ranges() {

@@ -34,7 +34,7 @@ impl TabBar {
     /// Create a new TabBar.
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
-            base: div().id(id).px(px(-1.)),
+            base: div().id(id),
             style: StyleRefinement::default(),
             children: SmallVec::new(),
             scroll_handle: None,
@@ -178,31 +178,8 @@ impl RenderOnce for TabBar {
                 let padding = Edges::all(px(0.));
                 (cx.theme().transparent, padding, px(4.))
             }
-            TabVariant::Segmented => {
-                let padding_x = match self.size {
-                    Size::XSmall => px(2.),
-                    Size::Small => px(2.),
-                    Size::Large => px(6.),
-                    _ => px(5.),
-                };
-                let padding = Edges {
-                    left: padding_x,
-                    right: padding_x,
-                    ..Default::default()
-                };
-
-                (cx.theme().tab_bar_segmented, padding, px(2.))
-            }
-            TabVariant::Underline => {
-                // This gap is same as the tab inner_paddings
-                let gap = match self.size {
-                    Size::XSmall => px(10.),
-                    Size::Small => px(12.),
-                    Size::Large => px(20.),
-                    _ => px(16.),
-                };
-
-                (cx.theme().transparent, Edges::all(px(0.)), gap)
+            TabVariant::Segmented | TabVariant::Underline => {
+                (cx.theme().transparent, Edges::all(px(0.)), px(2.))
             }
         };
 
@@ -242,7 +219,13 @@ impl RenderOnce for TabBar {
             .child(
                 h_flex()
                     .id("tabs")
-                    .flex_1()
+                    .when(self.variant == TabVariant::Segmented, |tabs| {
+                        tabs.bg(cx.theme().tab_bar_segmented)
+                            .rounded(cx.theme().radius * 2.)
+                            .p(px(6.))
+                            .min_w_0()
+                    })
+                    .when(self.variant != TabVariant::Segmented, |tabs| tabs.flex_1())
                     .overflow_x_scroll()
                     .when_some(self.scroll_handle, |this, scroll_handle| {
                         this.track_scroll(&scroll_handle)

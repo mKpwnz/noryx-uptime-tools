@@ -5,7 +5,7 @@ use c::{
     checkbox::Checkbox,
     input::{Input, InputState},
     popover::Popover,
-    scroll::ScrollableElement,
+    scroll::{Scrollbar, ScrollbarShow},
     table::{Column, ColumnSort, Table, TableDelegate, TableState},
 };
 use gpui::{prelude::*, *};
@@ -17,6 +17,7 @@ pub struct DataTable {
     _events: Subscription,
     fill_column: Option<usize>,
     fill_width: f32,
+    distinct_filters: Vec<usize>,
 }
 #[derive(Clone, Debug)]
 pub struct RowAction {
@@ -43,6 +44,7 @@ struct FilterEditor {
     operation_highlight: usize,
     operation_focus: FocusHandle,
     selected: BTreeSet<String>,
+    choice_scroll: UniformListScrollHandle,
     error: SharedString,
     _watch: Subscription,
 }
@@ -100,9 +102,29 @@ impl DataTable {
             );
         });
     }
+    /// Use a searchable multi-select derived from a text column's current data.
+    pub fn distinct_filters(mut self, ids: &[&str], cx: &mut App) -> Self {
+        self.state.update(cx, |table, cx| {
+            let delegate = table.delegate_mut();
+            self.distinct_filters = delegate
+                .model
+                .columns
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| {
+                    ids.contains(&c.id.as_str()) && matches!(c.kind, model::Kind::Text)
+                })
+                .map(|(index, _)| index)
+                .collect();
+            delegate.refresh_choices(&self.distinct_filters, cx);
+        });
+        self
+    }
     pub fn replace_rows(&self, rows: Vec<Vec<model::Value>>, cx: &mut App) -> anyhow::Result<()> {
         self.state.update(cx, |table, cx| {
-            table.delegate_mut().model.replace_rows(rows)?;
+            let delegate = table.delegate_mut();
+            delegate.model.replace_rows(rows)?;
+            delegate.refresh_choices(&self.distinct_filters, cx);
             cx.notify();
             Ok(())
         })
@@ -210,6 +232,31 @@ impl DataTable {
             _events: events,
             fill_column: None,
             fill_width: 0.,
+            distinct_filters: Vec::new(),
+        }
+    }
+}
+impl Delegate {
+    fn refresh_choices(&mut self, columns: &[usize], cx: &mut App) {
+        for &col in columns {
+            let options = self
+                .model
+                .distinct_text(col)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let filter = &self.model.filters[col];
+            self.editors[col].update(cx, |editor, cx| {
+                editor.selected = match filter {
+                    model::Filter::Selected(selected) => selected.clone(),
+                    _ => options.iter().cloned().collect(),
+                };
+                editor.kind = model::Kind::Choices(options);
+                editor
+                    .choice_scroll
+                    .scroll_to_item_strict(0, ScrollStrategy::Top);
+                cx.notify();
+            });
         }
     }
 }
@@ -393,12 +440,17 @@ impl FilterEditor {
             _ => BTreeSet::new(),
         };
         let text = cx.new(|cx| InputState::new(window, cx).placeholder("Filter or search values…"));
-        let watch = cx.observe(&text, |_, _, cx| cx.notify());
+        let watch = cx.observe(&text, |this, _, cx| {
+            this.choice_scroll
+                .scroll_to_item_strict(0, ScrollStrategy::Top);
+            cx.notify();
+        });
         Self {
             table,
             column,
             kind,
             selected,
+            choice_scroll: UniformListScrollHandle::new(),
             error: "".into(),
             text,
             _watch: watch,
@@ -512,7 +564,12 @@ impl FilterEditor {
         let filter = if clear {
             Ok(model::Filter::Any)
         } else {
-            match self.kind {
+            match &self.kind {
+                model::Kind::Choices(options)
+                    if options.iter().all(|v| self.selected.contains(v)) =>
+                {
+                    Ok(model::Filter::Any)
+                }
                 model::Kind::Choices(_) => Ok(model::Filter::Selected(self.selected.clone())),
                 model::Kind::Number => text
                     .parse::<f64>()
@@ -536,6 +593,9 @@ impl FilterEditor {
                 }),
             }
         };
+        if clear {
+            self.reset_requested = true;
+        }
         let result = filter.and_then(|filter| {
             self.table
                 .update(cx, |state, cx| {
@@ -546,6 +606,7 @@ impl FilterEditor {
                         .map_err(|e| e.to_string());
                     if result.is_ok() {
                         state.clear_selection(cx);
+                        state.scroll_to_row(0, cx);
                         state.refresh(cx);
                         cx.notify();
                     }
@@ -562,38 +623,72 @@ impl FilterEditor {
     }
     fn choices(&self, options: &[String], cx: &Context<Self>) -> Div {
         let search = self.text.read(cx).value().to_lowercase();
-        let mut choices = div()
-            .id("column-values")
-            .h(px(180.))
-            .overflow_y_scrollbar()
-            .flex()
-            .flex_col()
-            .gap_1();
-        for (index, value) in options
+        let matching = options
             .iter()
-            .filter(|v| v.to_lowercase().contains(&search))
             .enumerate()
-        {
-            let value = value.clone();
-            let selector = value.clone();
-            choices = choices.child(
-                div().child(
-                    Checkbox::new(("column-choice", index))
-                        .debug_selector(move || format!("filter-choice-{selector}"))
-                        .label(value.clone())
-                        .checked(self.selected.contains(&value))
-                        .on_click(cx.listener(move |this, checked, _, cx| {
-                            if *checked {
-                                this.selected.insert(value.clone());
-                            } else {
-                                this.selected.remove(&value);
-                            }
-                            cx.notify();
-                        })),
-                ),
-            );
+            .filter(|(_, v)| search.is_empty() || v.to_lowercase().contains(&search))
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>();
+        if matching.is_empty() {
+            return div()
+                .py_2()
+                .child(Theme::get(cx).meta("No matching values"));
         }
-        div().child(choices)
+        const CHOICE_HEIGHT: f32 = 28.;
+        const VISIBLE_ROWS: usize = 6;
+        let count = matching.len();
+        let list = uniform_list(
+            "column-values",
+            matching.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                let model::Kind::Choices(options) = &this.kind else {
+                    return Vec::new();
+                };
+                range
+                    .filter_map(|row| {
+                        let index = *matching.get(row)?;
+                        let value = options.get(index)?.clone();
+                        let selector = value.clone();
+                        Some(
+                            div()
+                                .h(px(CHOICE_HEIGHT))
+                                .flex()
+                                .items_center()
+                                .overflow_hidden()
+                                .child(
+                                    Checkbox::new(("column-choice", index))
+                                        .debug_selector(move || format!("filter-choice-{selector}"))
+                                        .checked(this.selected.contains(&value))
+                                        .child(div().truncate().child(value.clone()))
+                                        .on_click(cx.listener(move |this, checked, _, cx| {
+                                            if *checked {
+                                                this.selected.insert(value.clone());
+                                            } else {
+                                                this.selected.remove(&value);
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(self.choice_scroll.clone())
+        .size_full()
+        .pr_3();
+        div()
+            .relative()
+            .flex_none()
+            .h(px(CHOICE_HEIGHT * count.min(VISIBLE_ROWS) as f32))
+            .w_full()
+            .overflow_hidden()
+            .child(list)
+            .when(count > VISIBLE_ROWS, |panel| {
+                panel.child(
+                    Scrollbar::vertical(&self.choice_scroll).scrollbar_show(ScrollbarShow::Always),
+                )
+            })
     }
 }
 impl Render for FilterEditor {
@@ -629,7 +724,7 @@ impl Render for FilterEditor {
                 .child(Input::new(&self.text)),
         );
         if let model::Kind::Choices(options) = &self.kind {
-            let all = options.clone();
+            let selected_count = self.selected.len();
             body = body
                 .child(
                     div()
@@ -645,7 +740,9 @@ impl Render for FilterEditor {
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    this.selected = all.iter().cloned().collect();
+                                    if let model::Kind::Choices(options) = &this.kind {
+                                        this.selected = options.iter().cloned().collect();
+                                    }
                                     cx.notify();
                                 },
                             )),
@@ -664,6 +761,7 @@ impl Render for FilterEditor {
                             })),
                         ),
                 )
+                .child(ui.meta(format!("{selected_count} of {} selected", options.len())))
                 .child(self.choices(options, cx));
         }
         body.child(
@@ -680,6 +778,8 @@ impl Render for FilterEditor {
                         .on_click(cx.listener(|this, _, _, cx| this.apply(true, cx))),
                 ),
         )
-        .child(ui.meta(self.error.clone()))
+        .when(!self.error.is_empty(), |body| {
+            body.child(ui.meta(self.error.clone()))
+        })
     }
 }

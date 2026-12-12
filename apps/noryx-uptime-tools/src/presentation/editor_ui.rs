@@ -34,13 +34,22 @@ impl Editor {
 impl Manager {
     pub(super) fn sync_editor(&mut self, cx: &mut Context<Self>) {
         let Some(saved) = &self.loaded else {
-            self.editor.beta.detail = None;
-            self.editor.beta.part_detail = None;
+            self.editor.beta.clear_detail();
             return;
         };
         if self.editor.source == self.selected_save {
             return;
         }
+        self.initialize_editor(save::analysis::Analysis::read(saved), cx);
+    }
+    pub(super) fn initialize_editor(
+        &mut self,
+        analysis: save::analysis::Analysis,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(saved) = &self.loaded else {
+            return;
+        };
         let title = self
             .discovery
             .saves
@@ -49,9 +58,7 @@ impl Manager {
             .map(save_name)
             .unwrap_or_else(|| "Snapshot".into());
         let amount = save::cash(saved).ok();
-        self.editor
-            .beta
-            .reset(save::analysis::Analysis::read(saved), cx);
+        self.editor.beta.reset(analysis, cx);
         for (index, value) in [
             title.clone(),
             amount
@@ -89,6 +96,9 @@ impl Manager {
     }
     pub(super) fn editor_content(&self, cx: &Context<Self>) -> Div {
         let ui = self.ui;
+        if let Some(index) = self.editor.beta.detail {
+            return self.detail_page(index, cx);
+        }
         match self.editor.section {
             Section::Beta(area) => return self.beta_content(area, cx),
             Section::Service(_) => return self.beta_content(save::analysis::Area::Services, cx),
@@ -128,6 +138,6 @@ impl Manager {
         }
         content.child(ui.island().p_4()
             .child(ui.label("One snapshot for all changes", TEXT, FONT_BODY).font_weight(FontWeight::SEMIBOLD))
-            .child(ui.meta("Save beside a field confirms its value. Review changes below checks all editor pages together. Save snapshot creates one new copy with a backup; the original stays unchanged.").mt_2()))
+            .child(ui.meta("Apply stages an edit. Review changes checks all pages together. Save snapshot creates a new copy and a backup. Your original stays unchanged.").mt_2()))
     }
 }
