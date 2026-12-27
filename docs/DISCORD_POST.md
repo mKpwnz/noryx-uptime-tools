@@ -15,7 +15,7 @@ Review all confirmed changes together, then save a separate snapshot with a veri
 
 [GitHub Releases](https://github.com/mKpwnz/noryx-uptime-tools/releases) · [Guide & source](https://github.com/mKpwnz/noryx-uptime-tools)
 
-**Windows x64** / **Linux x86-64 AppImage**. On Linux, enable **Executable as Program** once. Vulkan and X11/Wayland required. v0.1.4–5 require glibc 2.43+. Native Linux game integration is unverified.
+**Windows x64** / **Linux x86-64 AppImage**. On Linux, enable **Executable as Program** once. Vulkan and X11/Wayland required. Requires glibc 2.43+. Native Linux game integration is unverified.
 
 **macOS Apple Silicon (ARM64) AND Intel (x64) are EXPERIMENTAL.** macOS 14+ and Metal required. Not notarized; desktop/game integration unverified. Startup/rendering may fail; manual updates only.
 
