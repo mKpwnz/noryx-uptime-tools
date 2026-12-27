@@ -1,6 +1,12 @@
-# Savegame editor — v0.1.5
+# Savegame editor — v0.1.12
 
 Choose a savegame and snapshot. Selection becomes active only after a successful read; unsupported/failed reads leave the snapshot list available. A successful selection starts on General. The selected sidebar header includes Last saved.
+
+## Compatibility mode
+
+Open a snapshot to see which fields are available. For newer formats, **General** flags compatibility mode. **Snapshot diagnostics** lists unavailable fields and can expand additional saved sections. A service page explains unavailable settings next to its working controls. An unfamiliar or out-of-range value stays untouched. If a core check or native version check fails, the snapshot list remains usable beside a read-only inspection when the named data can be decoded.
+
+**Mods** matches saved IDs, versions and SDK hashes before resolving identical copies by source. If an exact match is missing, use the matching files before changing the registry. **Use this copy** selects between alternate installations for an addition. Unstage an addition before changing its source.
 
 ## Pages
 
@@ -28,9 +34,9 @@ Choose another snapshot clears the selected snapshot and staged edits while pres
 
 ## Native compatibility copies
 
-Recognized old envelopes, including the verified save versions 51 (byte 0x33) and 58 (byte 0x3A), offer Create compatible copy when Uptime is available. Only an owned copy enters the original private runner, because native Load can upgrade its input in place. The result must decode as CSIM save version 67 or 68 and retain exact cash, scenario, simulation time and map. The original save and metadata remain unchanged.
+Recognized old envelopes, including the verified save versions 51 (byte 0x33) and 58 (byte 0x3A), offer Create compatible copy when Uptime is available. Only an owned copy enters the original private runner, because native Load can upgrade its input in place. The result must pass the [current CSIM and structure checks](RUNS_AND_COMPATIBILITY.md) and retain exact cash, scenario, simulation time and map. The original save and metadata remain unchanged.
 
-The initial converter accepts unmodded built-in legacy scenarios. Registered/modded/custom scenarios require their proper game-side migration. Unsupported/newer headers are rejected rather than renamed. The isolated publication probe writes only beside its own source inside the project, never beside the player file.
+The initial converter accepts unmodded built-in legacy scenarios. Registered/modded/custom scenarios require their proper game-side migration. No header is relabeled. CSIM 32 is a candidate for the native copy action only. A successful native migration of that historical version has not been verified. The isolated publication probe writes only beside its own source inside the project, never beside the player file.
 
 ## Limits and verification
 

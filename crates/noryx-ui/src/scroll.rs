@@ -277,6 +277,15 @@ impl Default for ScrollState {
     }
 }
 impl ScrollState {
+    /// Vertical scroll offset and last measured viewport dimensions in logical pixels.
+    pub fn vertical_viewport(&self) -> (f32, f32, f32) {
+        let size = self.handle.bounds().size;
+        (
+            (-self.handle.offset().y / px(1.)).max(0.),
+            size.height / px(1.),
+            size.width / px(1.),
+        )
+    }
     pub fn has_vertical_overflow(&self) -> bool {
         self.handle.max_offset().height > px(0.5)
     }

@@ -10,6 +10,10 @@ use std::{
 };
 
 mod header;
+pub mod inspection;
+mod schema;
+#[cfg(test)]
+mod schema_tests;
 pub use header::{label as format_label, version as format_version};
 
 #[derive(Debug)]
@@ -117,6 +121,88 @@ pub fn read(path: &Path) -> Result<Save> {
     decode(bounded_read(path, MAX_SAVE)?)
 }
 
+// Beyond the conservative recognition window, require a clean native
+// round trip of the exact version in this process, plus normal per-save checks.
+static PROBED: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+pub fn read_editor(path: &Path, game: Option<&Path>) -> Result<Save> {
+    let bytes = bounded_read(path, MAX_SAVE)?;
+    if format_version(&bytes).is_some_and(|v| v > schema::NATIVE) {
+        let report = inspection::Report::read(&bytes)?;
+        return checked_editor(bytes, game).map_err(|error| error.context(report));
+    }
+    decode(bytes)
+}
+fn checked_editor(bytes: Vec<u8>, game: Option<&Path>) -> Result<Save> {
+    if let Some(version) = format_version(&bytes)
+        && version > schema::LAST
+        && version < u8::MAX
+        && PROBED.get() != Some(&version)
+    {
+        let candidate = decode_named(bytes, version)
+            .context("Unsupported new save layout. Editing is blocked.")?;
+        let game = game.context("Choose Uptime in Settings to verify this newer version")?;
+        let root = crate::avatars::cache_directory()
+            .context("No local cache to verify this save version")?
+            .with_file_name("compatibility");
+        fs::create_dir_all(&root)?;
+        regular_path(&root)?;
+        let work = tempfile::Builder::new()
+            .prefix("native-check-")
+            .tempdir_in(root)?;
+        native_probe(game, work.path(), version).with_context(|| {
+            format!("Cannot verify CSIM {version} with the installed Uptime. Editing is blocked.")
+        })?;
+        ensure!(
+            PROBED.get_or_init(|| version) == &version,
+            "Restart Tools to recheck the new Uptime version"
+        );
+        return Ok(candidate);
+    }
+    decode(bytes)
+}
+
+fn native_probe(game: &Path, work: &Path, version: u8) -> Result<()> {
+    let mut session = crate::native::Session::start(game, work)?;
+    session.boot(serde_json::Value::Null, 42)?;
+    ensure!(
+        session.hello["save_version"].as_u64() == Some(u64::from(version)),
+        "The installed game writes another version"
+    );
+    let sample = work.join("sample.save");
+    let reload = work.join("reload.save");
+    let check = |file: &Path| -> Result<Save> {
+        let raw = bounded_read(file, MAX_SAVE)?;
+        ensure!(
+            format_version(&raw) == Some(version),
+            "Unexpected save envelope"
+        );
+        let saved = decode_named(raw, version)?;
+        ensure!(saved.active.is_empty(), "Probe must be vanilla");
+        Ok(saved)
+    };
+    session.write_sample(&sample)?;
+    let first = check(&sample)?;
+    session.send(serde_json::json!({"Load":{"path":sample}}))?;
+    session.write_sample(&reload)?;
+    ensure!(
+        check(&reload)?.summary == first.summary,
+        "Native sample did not survive reload"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Installed native runner, synthetic sandbox only"]
+fn native_probe_round_trip() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    native_probe(
+        Path::new(&std::env::var("NORYX_TEST_GAME")?),
+        temp.path(),
+        std::env::var("NORYX_TEST_FORMAT")?.parse()?,
+    )
+}
+
 pub fn decode(raw: Vec<u8>) -> Result<Save> {
     ensure!(
         raw.len() > 5 && raw.len() as u64 <= MAX_SAVE,
@@ -124,14 +210,19 @@ pub fn decode(raw: Vec<u8>) -> Result<Save> {
     );
     let version = format_version(&raw)
         .context("Invalid save header: expected CSIM magic and a numeric version byte")?;
-    if !header::SUPPORTED_VERSIONS.contains(&version) {
-        if legacy_header(&raw) {
-            return Err(LegacyFormat(version).into());
-        }
-        bail!(
-            "Unsupported CSIM save version {version}. Tools can edit save versions 67 and 68. The original was not changed."
-        );
+    if legacy_header(&raw) {
+        return Err(LegacyFormat(version).into());
     }
+    ensure!(
+        (schema::FIRST..=schema::LAST).contains(&version) || PROBED.get() == Some(&version),
+        "Unsupported CSIM save version {version}. Editing is blocked. Check for a Tools update. The original is unchanged."
+    );
+    decode_named(raw, version).with_context(|| {
+        format!("Cannot safely edit CSIM save version {version}. The original is unchanged.")
+    })
+}
+
+fn decode_named(raw: Vec<u8>, version: u8) -> Result<Save> {
     let mut cursor = Cursor::new(&raw[5..]);
     let count = rmp::decode::read_map_len(&mut cursor).context("Expected named save map")?;
     ensure!((100..=1024).contains(&count), "Unsupported save layout");
@@ -146,6 +237,8 @@ pub fn decode(raw: Vec<u8>) -> Result<Save> {
         ensure!(keys.insert(key.clone()), "Duplicate save root field {key}");
         let start = cursor.position() as usize + 5;
         let value = rmpv::decode::read_value_with_max_depth(&mut cursor, 128)?;
+        schema::check(version, &key, &value)
+            .with_context(|| format!("Unsupported section '{key}'"))?;
         let end = cursor.position() as usize + 5;
         spans.insert(key.clone(), (start, end));
         if key == "mods" {
@@ -158,17 +251,7 @@ pub fn decode(raw: Vec<u8>) -> Result<Save> {
         cursor.position() as usize + 5 == raw.len(),
         "Unexpected trailing save data"
     );
-    for key in [
-        "config",
-        "base_config",
-        "scenario_id",
-        "cash",
-        "pool",
-        "customers",
-        "mods",
-    ] {
-        ensure!(keys.contains(key), "Unsupported save missing {key}");
-    }
+    schema::required(version, &keys)?;
     let mods = mods.context("Missing mod registry")?;
     ensure!(
         field(&mods, "gameplay_modded_ever")?.is_bool(),
@@ -176,6 +259,12 @@ pub fn decode(raw: Vec<u8>) -> Result<Save> {
     );
     let active: Vec<ActivePack> = rmpv::ext::from_value(field(&mods, "active")?.clone())?;
     ensure!(active.len() <= 256, "Too many active mods");
+    ensure!(
+        active
+            .iter()
+            .all(|pack| !pack.id.trim().is_empty() && !pack.version.trim().is_empty()),
+        "Invalid mod identity"
+    );
     let unique: BTreeSet<_> = active.iter().map(|p| &p.id).collect();
     ensure!(unique.len() == active.len(), "Duplicate active pack IDs");
     Ok(Save {
@@ -209,6 +298,22 @@ fn summarize(summary: &mut serde_json::Map<String, serde_json::Value>, key: &str
             .or_else(|| value.as_map().map(Vec::len));
         summary.insert(format!("{key}_entries"), serde_json::json!(length));
     }
+}
+
+pub(crate) fn identify_new_run(save: &Save, id: &str) -> Result<Save> {
+    let &(start, end) = save
+        .spans
+        .get("thread_id")
+        .context("Missing run identifier")?;
+    let previous = rmpv::decode::read_value(&mut Cursor::new(&save.raw[start..end]))?;
+    ensure!(
+        previous.as_str() == Some(""),
+        "The runner returned an existing run"
+    );
+    let mut bytes = save.raw[..start].to_vec();
+    rmpv::encode::write_value(&mut bytes, &Value::from(id))?;
+    bytes.extend_from_slice(&save.raw[end..]);
+    decode(bytes)
 }
 
 pub fn add(save: &Save, packs: &[ActivePack]) -> Result<Vec<u8>> {
@@ -368,7 +473,15 @@ pub fn content_references(save: &Save, id: &str) -> Result<Vec<String>> {
     ];
     let mut found = Vec::new();
     let prefix = format!("{id}:");
-    for root in roots {
+    // Newer layouts can add collections that also refer to hardware. Never
+    // ignore them when deciding whether removal is safe.
+    let modern = save.raw[4] >= 69;
+    for root in save
+        .spans
+        .keys()
+        .map(String::as_str)
+        .filter(|key| modern || roots.contains(key))
+    {
         let Some((begin, end)) = save.spans.get(root) else {
             continue;
         };
@@ -376,7 +489,17 @@ pub fn content_references(save: &Save, id: &str) -> Result<Vec<String>> {
             &mut Cursor::new(&save.raw[*begin..*end]),
             128,
         )?;
-        let mut stack = vec![&value];
+        let mut stack = if root == "mods" {
+            value
+                .as_map()
+                .context("Unsupported mod registry")?
+                .iter()
+                .filter(|(k, _)| k.as_str() != Some("active"))
+                .map(|(_, v)| v)
+                .collect::<Vec<_>>()
+        } else {
+            vec![&value]
+        };
         let mut exhausted = false;
         for _ in 0..2_000_000 {
             let Some(value) = stack.pop() else {

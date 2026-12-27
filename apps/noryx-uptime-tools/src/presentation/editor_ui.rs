@@ -133,6 +133,13 @@ impl Manager {
     fn general_editor(&self, cx: &Context<Self>) -> Div {
         let ui = self.ui;
         let mut content = div().w_full().tab_group();
+        if let Some(saved) = &self.loaded
+            && saved.raw[4] > 70
+        {
+            content=content.child(ui.island().p_4().mb_2()
+                .child(ui.label(format!("CSIM {} · Compatibility mode",saved.raw[4]), TEXT, FONT_BODY))
+                .child(ui.meta("Only validated settings are editable. Snapshot diagnostics lists unavailable and additional fields.")));
+        }
         for field in [Field::Title, Field::Cash] {
             content = content.child(self.editor_field(field, cx));
         }

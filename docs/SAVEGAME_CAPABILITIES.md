@@ -1,6 +1,6 @@
 # Savegame editor and snapshot diagnostics — BETA
 
-Current local v0.1.3 implementation. General and Mods remain the stable editor routes; each additional route is explicitly marked BETA. This document distinguishes supported edits from saved information and deferred simulation features.
+See the [v0.1.12 compatibility checks](RUNS_AND_COMPATIBILITY.md). General and Mods remain the stable editor routes; each additional route is explicitly marked BETA. This document distinguishes supported edits from saved information and deferred simulation features.
 
 ## Available pages and edits
 
@@ -23,7 +23,7 @@ The writer rebuilds its field catalogue from the source, validates IDs/types/ran
 
 The parser reads bounded named MessagePack sections and resolves saved entity IDs. It counts pool.hosts, not the number of properties in pool. Compact records without a verified field layout are reported, never guessed. Native tests generate a private populated scenario with servers, switch, gateway, EDD, rack, customers and lifecycle components. Every exposed edit is written, loaded again by the installed original runner from an owned profile and compared to its planned value. Source fixtures remain unchanged. This validates native serialization/reload, not extended gameplay balance or all future save versions.
 
-Legacy conversion is an explicit Create compatible copy action. Recognized old CSIM envelopes, including the verified versions 51 (byte 0x33) and 58 (byte 0x3A), enter the native runner only as owned copies. The initial route accepts unmodded built-in scenarios, verifies supported CSIM version 67/68 output and unchanged money/scenario/time/site, and keeps player files untouched. Unsupported or failed selection never enters the editor. A converted copy records its actual new save time/version.
+Legacy conversion is an explicit Create compatible copy action. Recognized old CSIM envelopes, including the verified versions 51 (byte 0x33) and 58 (byte 0x3A), enter the native runner only as owned copies. The initial route accepts unmodded built-in scenarios, verifies the resulting CSIM version and structure and unchanged money/scenario/time/site, and keeps player files untouched. Unsupported or failed selection never enters the editor. A converted copy records its actual new save time/version.
 
 The selected savegame and snapshot header show Last saved using metadata saved_at when available, with filesystem time only as a fallback. It is not inferred from the screenshot/copy date.
 

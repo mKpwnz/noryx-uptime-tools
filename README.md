@@ -2,13 +2,25 @@
 
 Edit your Uptime snapshots, manage their hardware mods or create a sandbox with the map, starting money and EDD you choose.
 
-[Downloads](https://github.com/mKpwnz/noryx-uptime-tools/releases/latest) · [v0.1.5 release notes](docs/RELEASE_NOTES.md) · [Roadmap](docs/ROADMAP.md)
+[Downloads](https://github.com/mKpwnz/noryx-uptime-tools/releases/latest) · [v0.1.12 release notes](docs/RELEASE_NOTES.md) · [Roadmap](docs/ROADMAP.md)
 
 **Both macOS builds — Apple Silicon (ARM64) and Intel (x64) — are EXPERIMENTAL.** Startup and game integration are unverified. See the platform notes below before downloading.
 
-## New in v0.1.5
+## New in v0.1.12
 
-Open **Mod Explorer** to search the installed catalogue without selecting a save. Browse local hardware in 3D and inspect its specifications. Workshop links open Steam’s website. Manage subscriptions in Steam.
+**Mod Explorer** now displays Modular Collection models such as MC-B11 and MC 400Q with their original colors and textures.
+
+**New run** now supports standalone Lua mods such as **Auto LACP**. Add one Local or Workshop copy to a new scenario, check the version and choose **Allow Lua for this run** only if you trust the mod. Switching copies clears permission.
+
+**Refresh mod list** updates the shared catalog in New run, Mod Explorer and the editor after you install or change a pack. Finish pending mod edits first. Refreshing clears an unfinished New run selection.
+
+Snapshots can now load when a mod is installed both locally and through Steam. Tools matches each saved mod by ID, version and content hash. For new additions, select the copy you intend to use. The [compatibility guide](docs/RUNS_AND_COMPATIBILITY.md) explains how to inspect a newer snapshot and why individual settings can be read-only.
+
+In **New run**, filter by Vanilla, Local or Workshop and select a scenario in its package group. The second step shows **Installed mods** and **In this run**. Check the required packs and add only the extras you want. Review the Lua list and allow scripts only for packs you trust. **Create savegame** verifies the run with Uptime and leaves your global mod selection alone. Use **New sandbox** for a custom start.
+
+The editor recognizes Uptime 0.2.1 and 0.2.2 snapshots and checks the structure before allowing edits. [Compatibility and local checks](docs/RUNS_AND_COMPATIBILITY.md) describe what happens if a newer format changes.
+
+Open **Mod Explorer** to search the installed catalogue without selecting a save. Expand **Sources**, choose Vanilla or an installed mod, then open a product category. Rotate supported Vanilla hardware, racks, cable ends and Crash Cart kits directly in the 3D viewer. See [model coverage](docs/MOD_EXPLORER.md#windows-model-coverage) for the tested catalog. Other items show an SDK sketch or technical specifications. Workshop links open Steam’s website. Manage subscriptions in Steam.
 
 Open **Business → Workloads** to follow customers to their servers and check resource reservations. Inspect open incidents on **Overview** and check whether service replicas share a rack or zone. See [the Mod Explorer and workload guide](docs/MOD_EXPLORER.md) for controls, supported files and the limits of offline analysis.
 
@@ -65,12 +77,14 @@ A compact blue update action appears when a newer version is available. It opens
 
 ## Compatibility and important notes
 
+These filenames describe the planned v0.1.12 packages. Check Releases for published builds. The Linux requirement below is the last verified minimum for v0.1.4 and v0.1.5. Recheck it on the next AppImage.
+
 | Platform | Download | Requirements and limits |
 | --- | --- | --- |
-| Windows x64 | `noryx-uptime-tools-v0.1.5-windows-x64.exe` | DirectX; Uptime 0.1.88 and matching native tools |
-| Linux x86-64 | `noryx-uptime-tools-v0.1.5-linux-x64.AppImage` | glibc 2.39+, Vulkan, X11/Wayland; native Linux game tools. App startup confirmed in an Ubuntu VM; game integration unverified |
-| macOS Apple Silicon | `noryx-uptime-tools-v0.1.5-macos-arm64.dmg` | **EXPERIMENTAL**; macOS 14+, Metal GPU |
-| macOS Intel | `noryx-uptime-tools-v0.1.5-macos-x64.dmg` | **EXPERIMENTAL**; macOS 14+, Metal GPU |
+| Windows x64 | `noryx-uptime-tools-v0.1.12-windows-x64.exe` | DirectX, Uptime 0.2.1 or 0.2.2 and matching native tools |
+| Linux x86-64 | `noryx-uptime-tools-v0.1.12-linux-x64.AppImage` | [glibc 2.43+](docs/PLATFORMS.md#linux-appimage-compatibility), Vulkan, X11/Wayland and native Linux game tools. Game integration unverified |
+| macOS Apple Silicon | `noryx-uptime-tools-v0.1.12-macos-arm64.dmg` | **EXPERIMENTAL**; macOS 14+, Metal GPU |
+| macOS Intel | `noryx-uptime-tools-v0.1.12-macos-x64.dmg` | **EXPERIMENTAL**; macOS 14+, Metal GPU |
 
 **Both Mac builds are experimental, ad-hoc signed and not Apple-notarized. Desktop/game integration is unverified; startup or rendering may fail.** Packaging checks do not certify a usable Mac desktop session. [Platform details](docs/PLATFORMS.md).
 

@@ -1,5 +1,21 @@
 # NORYX | Uptime Tools roadmap
 
+## v0.1.12 release checklist
+- [x] Support standalone Lua mods in New run. Check both Auto LACP sources and verify a local synthetic world on reload.
+- [x] Choose a scenario by pack and source, then review required and optional mods in the shared selector.
+- [x] Share an asynchronous startup index, invalidate stale results and measure list rendering.
+- [x] Extend automatic Vanilla previews beyond servers and switches. See [coverage, gaps and Tools acceptance](MOD_EXPLORER.md#windows-model-coverage).
+- [x] Preserve technical information when a SKU has no unique supported static model.
+- [x] Read installed scenario declarations before selecting mods. Resolve required sources and clear extras on scenario change.
+- [x] Render supported Vanilla servers and switches directly in memory. Confirm equivalent behavior on other game versions during platform acceptance.
+- [x] [Check CSIM 69 and 70, new runs and the Vanilla catalog](RUNS_AND_COMPATIBILITY.md) with the installed Windows runner and isolated fixtures.
+- [x] Created and reloaded Small-DC Extreme with local and Workshop versions and Sandbox Collection with Workshop packages at simulation time zero.
+- [ ] Verify first simulation events and subsequent play in the game client.
+- [ ] Review the new navigation, long package names and the technical previews in the desktop app.
+
+- [ ] **Linux compatibility** — The published v0.1.4 and v0.1.5 AppImages require glibc 2.43. Target glibc 2.39 again by building and packaging against a pinned Ubuntu 24.04 environment or equivalent sysroot. [See the release audit](PLATFORMS.md#linux-appimage-compatibility).
+- [ ] Check the final AppImage on a clean glibc 2.39 system and inspect all ELF version requirements. Record the actual minimum in the README, player release notes and Discord copy before publication. If the check fails, keep the higher requirement visible.
+
 ## v0.1.5
 
 - [Browse installed mods and preview hardware in 3D](MOD_EXPLORER.md).

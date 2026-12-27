@@ -47,7 +47,8 @@ fn light(n:vec3f, v:vec3f, l:vec3f, base:vec3f, f0:vec3f, rough:f32) -> vec3f {
     let k = 0.125*(rough+1.0)*(rough+1.0);
     let g = 0.25 / (mix(nl,1.0,k)*mix(nv,1.0,k));
     let f = mix(f0,vec3f(1.0),pow(1.0-saturate(dot(h,v)),5.0));
-    return (base+f*d*g)*nl;
+    // Energy-conserving diffuse + GGX, normalized for the studio lights.
+    return (base*(vec3f(1.0)-f)+f*d*g)*nl*0.31830989;
 }
 @fragment
 fn fragment(s: Surface) -> @location(0) vec4f {
@@ -66,14 +67,14 @@ fn fragment(s: Surface) -> @location(0) vec4f {
     let metal = s.color.w;
     let rough = clamp(s.params.x,0.24,0.94);
     let f0 = mix(vec3f(0.04),color,metal);
-    let base = color*(1.0-metal*0.84);
+    let base = color*(1.0-metal);
     let reflected = reflect(-v,n);
     let strip = bell(vec2f(reflected.x*2.9+0.93,(reflected.y-0.58)*5.5));
     let rim = bell(vec2f((reflected.x-0.72)*7.0,(reflected.y-0.24)*2.1));
-    let sky = 0.17+0.38*saturate(n.y+0.3);
-    var c = color*sky*0.8 + f0*(strip*1.6 + rim*vec3f(0.57,0.84,1.4))*(1.1-rough);
-    c += light(n,v,normalize(vec3f(-0.49,0.87,0.64)),base,f0,rough)*vec3f(1.02,1.0,0.98);
-    c += light(n,v,normalize(vec3f(0.78,0.23,0.91)),base,f0,rough)*vec3f(0.38,0.47,0.65);
-    c += light(n,v,normalize(vec3f(0.3,0.55,-0.83)),base,f0,rough)*vec3f(0.4,0.56,0.85);
-    return vec4f(c*(1.2/(1.0+0.55*c)),1.0);
+    let sky = 0.16+0.24*saturate(n.y+0.3);
+    var c = (base + f0*0.85)*sky + f0*(strip*1.05 + rim*vec3f(0.55,0.64,0.76))*(1.1-rough);
+    c += light(n,v,normalize(vec3f(-0.49,0.87,0.64)),base,f0,rough)*vec3f(1.58,1.54,1.51);
+    c += light(n,v,normalize(vec3f(0.78,0.23,0.91)),base,f0,rough)*vec3f(0.57,0.63,0.73);
+    c += light(n,v,normalize(vec3f(0.3,0.55,-0.83)),base,f0,rough)*vec3f(0.55,0.71,0.93);
+    return vec4f(c/(1.0+c),1.0);
 }

@@ -67,6 +67,29 @@ fn patch(root: &mut Value, definition: &FieldDef, value: Value) -> Result<()> {
     }
     Ok(())
 }
+// Uptime disambiguates rack names on load. Check the final names together so
+// a swap is valid and an unrelated pre-existing duplicate does not block edits.
+fn check_rack_names(racks: &Value, changed: &BTreeSet<String>) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for rack in racks.as_array().context("Unsupported rack layout")? {
+        let Some(name) = field(rack, "display_name_plain")
+            .or_else(|_| field(rack, "name"))
+            .ok()
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let key = name.trim().to_lowercase();
+        if changed.contains(&key) {
+            ensure!(
+                seen.insert(key),
+                "Choose a unique rack name. Uptime would rename duplicate '{name}' on load."
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn apply(saved: &Save, edits: &[Edit]) -> Result<Vec<u8>> {
     ensure!(
         !edits.is_empty() && edits.len() <= 1024,
@@ -75,6 +98,7 @@ pub fn apply(saved: &Save, edits: &[Edit]) -> Result<Vec<u8>> {
     let analysis = Analysis::read(saved);
     let mut ids = BTreeSet::new();
     let mut roots = BTreeMap::new();
+    let mut rack_names = BTreeSet::new();
     for edit in edits {
         ensure!(ids.insert(&edit.id), "Duplicate field change");
         let matches: Vec<_> = analysis
@@ -89,6 +113,15 @@ pub fn apply(saved: &Save, edits: &[Edit]) -> Result<Vec<u8>> {
             edit.id
         );
         let definition = matches[0];
+        if definition.root == "racks" && matches!(definition.kind, FieldKind::Text) {
+            rack_names.insert(
+                edit.value
+                    .as_str()
+                    .context("Invalid rack name")?
+                    .trim()
+                    .to_lowercase(),
+            );
+        }
         if !roots.contains_key(&definition.root) {
             roots.insert(definition.root.clone(), saved.section(&definition.root)?);
         }
@@ -99,6 +132,9 @@ pub fn apply(saved: &Save, edits: &[Edit]) -> Result<Vec<u8>> {
             definition,
             edit.value.clone(),
         )?;
+    }
+    if !rack_names.is_empty() {
+        check_rack_names(roots.get("racks").context("Missing racks")?, &rack_names)?;
     }
     let mut mods = saved.mods.clone();
     *target(&mut mods, &[Selector::named("gameplay_modded_ever")], false)? = true.into();
@@ -139,4 +175,12 @@ pub fn apply(saved: &Save, edits: &[Edit]) -> Result<Vec<u8>> {
         );
     }
     Ok(checked.raw)
+}
+
+#[test]
+fn rack_renames_check_only_conflicts_with_the_final_selection() {
+    let rack = |name: &str| Value::Map(vec![("name".into(), name.into())]);
+    let racks = Value::Array(vec![rack("Rack A"), rack(" Rack a "), rack("Rack B")]);
+    assert!(check_rack_names(&racks, &BTreeSet::from(["rack a".into()])).is_err());
+    assert!(check_rack_names(&racks, &BTreeSet::from(["rack b".into()])).is_ok());
 }

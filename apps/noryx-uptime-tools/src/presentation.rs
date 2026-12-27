@@ -37,6 +37,7 @@ actions!(
 enum Page {
     ModManager,
     Sandbox,
+    Scenarios,
     Explorer,
     Settings,
     Diagnostics,
@@ -48,18 +49,28 @@ impl Page {
         cfg!(feature = "diagnostics")
             || matches!(
                 self,
-                Self::ModManager | Self::Sandbox | Self::Explorer | Self::Settings | Self::Updates
+                Self::ModManager
+                    | Self::Sandbox
+                    | Self::Scenarios
+                    | Self::Explorer
+                    | Self::Settings
+                    | Self::Updates
             )
     }
 }
 
 struct Manager {
     discovery: Discovery,
+    mod_index: std::sync::Arc<mod_index::CatalogIndex>,
     selected_save: Option<PathBuf>,
     pending_save: Option<PathBuf>,
     legacy_source: Option<PathBuf>,
+    inspection: Option<save::inspection::Report>,
     loaded: Option<save::Save>,
     installed: Vec<Pack>,
+    installed_window: card_window::CardWindow,
+    registered_window: card_window::CardWindow,
+    alternatives: Vec<Pack>,
     additions: BTreeSet<String>,
     removals: BTreeSet<String>,
     removal_blocks: BTreeMap<String, String>,
@@ -86,6 +97,7 @@ struct Manager {
     after_load_notice: Option<String>,
     focus: FocusHandle,
     creator: creator::Creator,
+    runs: runs::Runs,
     ui: Ui,
     preferences: theme::Preferences,
     applied_caption: Option<bool>,
@@ -205,11 +217,16 @@ impl Manager {
         let select = select::State::new(preferences.appearance, window, cx);
         Self {
             discovery: Discovery::default(),
+            mod_index: Default::default(),
             selected_save: None,
             pending_save: None,
             legacy_source: None,
+            inspection: None,
             loaded: None,
             installed: Vec::new(),
+            installed_window: Default::default(),
+            registered_window: Default::default(),
+            alternatives: Vec::new(),
             additions: BTreeSet::new(),
             removals: BTreeSet::new(),
             removal_blocks: BTreeMap::new(),
@@ -236,6 +253,7 @@ impl Manager {
             after_load_notice: None,
             focus: cx.focus_handle(),
             creator: creator::Creator::new(window, cx),
+            runs: runs::Runs::new(cx),
             ui,
             preferences,
             applied_caption: None,
@@ -284,6 +302,7 @@ impl Manager {
             let detected = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.discovery = detected;
+                this.start_index(cx);
                 this.operation = None;
                 this.loaded = None;
                 this.installed.clear();
@@ -320,6 +339,7 @@ impl Manager {
             .find(|e| e.path == path)
             .map(|e| e.thread_id.clone());
         self.selected_save = None;
+        self.inspection = None;
         self.pending_save = Some(path.clone());
         self.legacy_source = None;
         self.browse_library(layout::LibraryPage::Snapshots, cx);
@@ -332,13 +352,16 @@ impl Manager {
         self.dependency_blocks.clear();
         self.plan = None;
         self.installed.clear();
+        self.alternatives.clear();
+        let sdk = self.discovery.sdk.clone().unwrap_or_default();
         let progress = self.begin_activity(loading::Operation::Read, cx);
         let activity_id = self.activity_id;
         let minimum_display = cx.background_executor().timer(loading::MINIMUM_DISPLAY);
         self.error = false;
         self.status = "Reading the save and installed mods…".into();
         let completion_notice = self.after_load_notice.take();
-        let roots = self.discovery.mods.clone();
+        let game = self.discovery.game.clone();
+        let index = self.ensure_index(cx);
         let task = cx.background_spawn(async move {
             drop(progress.try_send("Reading saved mod registrations and world summary".into()));
             crate::progress::phase(
@@ -348,47 +371,29 @@ impl Manager {
                 "read",
                 "Reading saved registrations",
             );
-            let save = save::read(&path)?;
+            let save = save::read_editor(&path, game.as_deref())?;
             crate::progress::phase(
                 &|message| {
                     drop(progress.try_send(message.to_owned()));
                 },
                 "scan",
-                "Scanning installed packages",
+                "Matching installed packages",
             );
-            let installed = if roots.is_empty() {
-                Ok(Vec::new())
-            } else {
-                packs::scan_roots_with_progress(&roots, &|message| {
+            let inventory = index.read();
+            crate::progress::phase(
+                &|message| {
                     drop(progress.try_send(message.to_owned()));
-                })
-            };
-            let mut blocks = BTreeMap::new();
-            if let Ok(packs) = &installed {
-                crate::progress::phase(
-                    &|message| {
-                        drop(progress.try_send(message.to_owned()));
-                    },
-                    "references",
-                    "Checking saved equipment references",
-                );
-                for active in &save.active {
-                    drop(progress.try_send(format!("Checking saved references: {}", active.id)));
-                    let result = packs
-                        .iter()
-                        .find(|p| p.manifest.id == active.id)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("Install this mod first so its contents can be checked")
-                        })
-                        .and_then(|pack| plan::removal_check(&save, pack));
-                    if let Err(error) = result {
-                        blocks.insert(active.id.clone(), error.to_string());
-                    }
-                }
-            }
-            let installed = installed?;
+                },
+                "references",
+                "Checking saved equipment references",
+            );
+            let mod_index::EditorPacks {
+                installed,
+                alternatives,
+                blocks,
+            } = inventory.for_save(&save, &sdk);
             let analysis = save::analysis::Analysis::read(&save);
-            Ok::<_, anyhow::Error>((path, save, installed, blocks, analysis))
+            Ok::<_, anyhow::Error>((path, save, installed, alternatives, blocks, analysis))
         });
         cx.spawn(async move |this, cx| {
             let result = loading::present_activity(task, minimum_display).await;
@@ -401,7 +406,7 @@ impl Manager {
                 this.operation = None;
                 let attempted = this.pending_save.take();
                 match result {
-                    Ok((path, save, installed, blocks, analysis)) => {
+                    Ok((path, save, installed, alternatives, blocks, analysis)) => {
                         this.selected_save = Some(path);
                         if let Some(entry) = this
                             .discovery
@@ -415,6 +420,7 @@ impl Manager {
                         this.initialize_editor(analysis, cx);
                         this.removal_blocks = blocks;
                         this.installed = installed;
+                        this.alternatives = alternatives;
                         this.refresh_dependency_guards();
                         this.status = completion_notice.unwrap_or_else(|| {
                             "Snapshot loaded. Choose its settings from the sidebar.".into()
@@ -424,6 +430,7 @@ impl Manager {
                     Err(error) => {
                         this.selected_save = None;
                         this.loaded = None;
+                        this.inspection = error.downcast_ref::<save::inspection::Report>().cloned();
                         this.legacy_source =
                             error.downcast_ref::<save::LegacyFormat>().and(attempted);
                         this.fail(error);
@@ -655,6 +662,7 @@ impl Manager {
 
 mod beta_ui;
 mod capture;
+mod card_window;
 mod compatibility_ui;
 mod creator;
 mod dependencies;
@@ -668,9 +676,11 @@ mod explorer;
 mod folder_picker;
 mod insights;
 mod inventory_ui;
+mod mod_index;
 mod navigation;
 mod notices;
 mod numeric;
+mod runs;
 mod status_bar;
 use noryx_ui::input;
 mod layout;
@@ -737,8 +747,12 @@ impl Render for Manager {
                 }),
             )
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
-                if this.page == Page::Explorer {
-                    this.scan_explorer(true, cx)
+                if matches!(this.page, Page::Explorer | Page::Scenarios)
+                    || (this.page == Page::ModManager
+                        && this.loaded.is_some()
+                        && this.editor.section == editor_ui::Section::Mods)
+                {
+                    this.refresh_mods(cx)
                 } else {
                     this.refresh(cx)
                 }
@@ -1015,5 +1029,5 @@ mod selection_regression;
 #[cfg(all(test, target_os = "linux"))]
 mod search_regression;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod editor_regression;

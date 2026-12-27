@@ -1,5 +1,7 @@
 # Native migration validation
 
+See [v0.1.12 native checks](RUNS_AND_COMPATIBILITY.md) for Uptime 0.2.1 and 0.2.2. The following sections preserve historical evidence.
+
 Tested on 2 December 2026 with Uptime 0.1.87, protocol 83, save version 67 and the bundled SDK. All worlds were independent development fixtures. No player save or installed package was modified by these tests.
 
 ## Reproduced limitation

@@ -4,6 +4,7 @@ impl Page {
     pub(super) fn tabs() -> &'static [Page] {
         &[
             Self::ModManager,
+            Self::Scenarios,
             Self::Sandbox,
             Self::Explorer,
             Self::Diagnostics,
@@ -13,6 +14,7 @@ impl Page {
     pub(super) fn navigation(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::ModManager => ("menu-mods", "Savegame editor", "mods.svg"),
+            Self::Scenarios => ("menu-scenarios", "New run", "map-garage.svg"),
             Self::Sandbox => ("menu-sandbox", "New sandbox", "map-garage.svg"),
             Self::Explorer => ("menu-explorer", "Mod Explorer", "mods.svg"),
             Self::Settings => ("menu-settings", "Settings", "settings.svg"),
@@ -26,6 +28,9 @@ impl Manager {
         if self.is_busy() || self.header.dragged || !page.visible() {
             return;
         }
+        if page != Page::Explorer && self.explorer.selected().is_some() {
+            self.choose_model(usize::MAX, 0, cx);
+        }
         self.select.dismiss = true;
         self.editor.beta.clear_detail();
         self.focus.focus(window);
@@ -34,8 +39,11 @@ impl Manager {
             return;
         }
         self.open_page(page);
+        if page == Page::Scenarios {
+            self.load_scenarios(cx);
+        }
         if page == Page::Explorer {
-            self.scan_explorer(false, cx);
+            self.scan_explorer(cx);
         }
         if page == Page::Sandbox && !self.creator.is_loaded() {
             self.load_sandbox_options(cx);
@@ -55,7 +63,7 @@ mod tests {
             .collect();
         assert_eq!(
             visible.len(),
-            if cfg!(feature = "diagnostics") { 5 } else { 4 }
+            if cfg!(feature = "diagnostics") { 6 } else { 5 }
         );
         assert!(visible.last() == Some(&Page::Settings));
         assert!(visible.contains(&Page::ModManager) && !visible.contains(&Page::Updates));

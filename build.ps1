@@ -1,4 +1,4 @@
-param([switch]$SkipChecks, [switch]$PublicOnly)
+param([switch]$SkipChecks, [switch]$PublicOnly, [switch]$VersionedDev)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 function Preserve-LockedExecutable([string]$RelativePath) {
@@ -115,6 +115,7 @@ try {
     }
     $deliveryName = 'noryx-uptime-tools-' + $package.version + '-windows-x64'
     $destination = Join-Path $PSScriptRoot ('dist/' + $deliveryName)
+    if ($VersionedDev -and (Test-Path -LiteralPath $destination)) { throw "Delivery already exists for $($package.version)" }
     New-Item -ItemType Directory -Force $destination | Out-Null
     Copy-Item -LiteralPath 'target/release/noryx-uptime-tools.exe' -Destination (Join-Path $destination 'noryx-uptime-tools.exe') -Force
     $deliveryFiles = @(Get-ChildItem -LiteralPath $destination -Force)
@@ -135,7 +136,7 @@ try {
         $devAssets = Get-Content -LiteralPath $devOutput -Raw | ConvertFrom-Json
         if (-not $devAssets.preview_tools -or -not $devAssets.dev_build -or $devAssets.version -ne $package.version) { throw 'Diagnostics must be enabled only in the local development output.' }
     }
-    Remove-ObsoleteBuilds
+    if (-not $VersionedDev) { Remove-ObsoleteBuilds }
     if (-not $PublicOnly) {
         $testDirectory = Join-Path $PSScriptRoot 'target/update-test'
         New-Item -ItemType Directory -Force $testDirectory | Out-Null
@@ -144,11 +145,11 @@ try {
         & rustc --edition 2024 -D warnings -O tools/update-test.rs -o (Join-Path $testDirectory 'noryx-uptime-tools-update-test.exe')
         if ($LASTEXITCODE -ne 0) { throw 'Updater test launcher build failed.' }
         . (Join-Path $PSScriptRoot 'build-support/dev-output.ps1')
-        if (-not $PublicOnly) { Export-DevBuild $package.version $PSScriptRoot }
+        if (-not $PublicOnly) { Export-DevBuild $package.version $PSScriptRoot -VersionedDev $VersionedDev }
     }
     if ($PublicOnly) {
         . (Join-Path $PSScriptRoot 'build-support/dev-output.ps1')
-        Export-DevBuild $package.version $PSScriptRoot $false $true
+        Export-DevBuild $package.version $PSScriptRoot $false $true -VersionedDev $VersionedDev
     }
     Write-Output ('Cargo build executable: ' + (Join-Path $PSScriptRoot 'target/release/noryx-uptime-tools.exe'))
     Write-Output ('Built standalone release: ' + (Join-Path $destination 'noryx-uptime-tools.exe'))

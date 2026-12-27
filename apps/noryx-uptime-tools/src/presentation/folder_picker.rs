@@ -4,6 +4,7 @@ use anyhow::{Context as _, ensure};
 
 pub(super) struct Picker {
     pub(super) game: bool,
+    pub(super) references: bool,
     path: PathBuf,
     input: Entity<input::TextInput>,
     pub(super) folders: Vec<PathBuf>,
@@ -56,6 +57,7 @@ impl Manager {
         focus.focus(window);
         self.folder_picker = Some(Picker {
             game,
+            references: false,
             path: path.clone(),
             input: cx.new(|cx| input::TextInput::new(cx, &crate::platform::display_path(&path))),
             folders: Vec::new(),
@@ -120,6 +122,17 @@ impl Manager {
             return;
         };
         let path = PathBuf::from(picker.input.read(cx).value());
+        if picker.references {
+            if path.is_absolute() && path.is_dir() {
+                self.folder_picker = None;
+                self.focus.focus(window);
+                self.set_references(Some(path), cx);
+            } else if let Some(picker) = &mut self.folder_picker {
+                picker.error = Some("Choose an existing model folder".into());
+            }
+            cx.notify();
+            return;
+        }
         let game = picker.game;
         match self.apply_folder(path, game, cx) {
             Ok(()) => {
@@ -149,6 +162,10 @@ impl Manager {
             "Choose an existing folder"
         );
         let path = path.canonicalize()?;
+        ensure!(
+            !self.has_editor_changes(),
+            "Save or undo pending editor changes before changing folders."
+        );
         if game {
             let sdk = crate::platform::validator(&path);
             ensure!(
@@ -161,6 +178,7 @@ impl Manager {
         } else if !self.discovery.mods.contains(&path) {
             self.discovery.mods.push(path);
         }
+        self.start_index(cx);
         self.plan = None;
         self.status = "Folder selection updated.".into();
         self.error = false;

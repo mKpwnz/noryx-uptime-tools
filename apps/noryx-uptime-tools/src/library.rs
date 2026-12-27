@@ -176,16 +176,11 @@ mod tests {
         for index in 0..100 {
             map.insert(format!("unknown-{index}"), serde_json::Value::Null);
         }
-        for name in [
-            "config",
-            "base_config",
-            "scenario_id",
-            "cash",
-            "pool",
-            "customers",
-        ] {
-            map.insert(name.into(), serde_json::Value::Null);
+        for name in ["config", "base_config", "pool", "customers"] {
+            map.insert(name.into(), serde_json::json!({}));
         }
+        map.insert("scenario_id".into(), "sandbox".into());
+        map.insert("cash".into(), 0.into());
         map.insert(
             "mods".into(),
             serde_json::json!({"gameplay_modded_ever":modded,"active":[]}),
