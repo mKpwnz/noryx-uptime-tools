@@ -292,6 +292,61 @@ fn fresh_equipment(value: &Msg) -> Result<()> {
     Ok(())
 }
 
+// Current runners store routing on the cable. Preserve the target map's
+// original feed and strip. Wall racks have no starter cable at all.
+fn native_power(target: &mut Msg, profile: &Msg, replacement: Msg, mut ports: Msg) -> Result<()> {
+    let mut cables = field(target, "cables")?.clone();
+    let rows = array_mut(&mut cables).context("Unknown cable layout")?;
+    ensure!(rows.len() <= 1, "Unexpected starter cabling");
+    let mut wired = false;
+    for (id, port) in map_mut(&mut ports).context("Missing EDD ports")? {
+        let wire = !wired && !rows.is_empty() && field(port, "kind")?.as_str() == Some("Power");
+        let mut connections = vec![];
+        if wire {
+            let cable = &mut rows[0];
+            ensure!(
+                field(cable, "kind")?.as_str() == Some("Power")
+                    && field(cable, "id")?.as_u64() == Some(1),
+                "Unexpected native power feed"
+            );
+            let mut a = field(cable, "a")?.clone();
+            let mut endpoint = field(&a, "EddPort")?.clone();
+            ensure!(
+                field(&endpoint, "edd_id")?.as_u64() == Some(1),
+                "Unexpected EDD endpoint"
+            );
+            set(&mut endpoint, "port", field(port, "index")?.clone())?;
+            set(&mut a, "EddPort", endpoint)?;
+            set(cable, "a", a)?;
+            let previous = field(cable, "a_port")?.clone();
+            let mut route = field(cable, "route")?.clone();
+            let anchors = array_mut(&mut route).context("Unknown power route")?;
+            ensure!(
+                anchors.len() == 2
+                    && field(&anchors[0], "Port")? == &previous
+                    && field(&anchors[1], "Strip")?.is_map(),
+                "Unknown power route anchors"
+            );
+            set(&mut anchors[0], "Port", id.clone())?;
+            set(cable, "route", route)?;
+            set(cable, "a_port", id.clone())?;
+            connections.push(Msg::from(1u64));
+            wired = true;
+        }
+        set(port, "connected", Msg::Array(connections))?;
+        set(port, "state", Msg::from(if wire { "Up" } else { "Down" }))?;
+    }
+    ensure!(rows.is_empty() || wired, "EDD power connection missing");
+    set(target, "edds", Msg::Array(vec![replacement]))?;
+    set(target, "ports", ports)?;
+    set(
+        target,
+        "next_port_id",
+        field(profile, "next_port_id")?.clone(),
+    )?;
+    set(target, "cables", cables)
+}
+
 fn configure_edd(target: &mut Msg, profile_world: &Msg, edd: &Edd, all: &Options) -> Result<()> {
     fresh(target)?;
     fresh_equipment(profile_world)?;
@@ -331,6 +386,9 @@ fn configure_edd(target: &mut Msg, profile_world: &Msg, edd: &Edd, all: &Options
         set(&mut replacement, "placement", placement)?;
     }
     let mut ports = field(profile_world, "ports")?.clone();
+    if field(fixture, "threads").is_err() {
+        return native_power(target, profile_world, replacement, ports);
+    }
     let power = map_mut(&mut ports)
         .context("Ports missing")?
         .iter_mut()
@@ -563,7 +621,15 @@ pub fn create(
         "register",
         "Backing up the run index and registering the new sandbox",
     );
-    register_thread(saves, &output, &thread, &request.title, timestamp)?;
+    register_thread(
+        saves,
+        &output,
+        &thread,
+        &request.title,
+        timestamp,
+        "sandbox",
+        "Sandbox",
+    )?;
     progress("New sandbox saved and ready to load in Uptime");
     Ok(output)
 }
@@ -619,12 +685,14 @@ fn array_mut(value: &mut Msg) -> Option<&mut Vec<Msg>> {
     }
 }
 
-fn register_thread(
+pub(crate) fn register_thread(
     saves: &Path,
     destination: &Path,
     id: &str,
     title: &str,
     timestamp: u64,
+    scenario: &str,
+    scenario_title: &str,
 ) -> Result<()> {
     let index = saves.join("threads.json");
     let before = if index.exists() {
@@ -638,10 +706,10 @@ fn register_thread(
         json!({"version":1,"threads":{}})
     };
     let threads = document["threads"].as_object_mut().context(
-        "Unsupported thread index; sandbox files were saved but run-name registration failed",
+        "Unsupported thread index; new files were saved but run-name registration failed",
     )?;
     ensure!(!threads.contains_key(id), "Thread ID already exists");
-    threads.insert(id.to_owned(), json!({"name":title,"scenario_id":"sandbox","scenario_title":"Sandbox","created_at":timestamp,"last_played_at":timestamp}));
+    threads.insert(id.to_owned(), json!({"name":title,"scenario_id":scenario,"scenario_title":scenario_title,"created_at":timestamp,"last_played_at":timestamp}));
     let temporary = saves.join(format!("threads.noryx-{id}.json"));
     write_new(&temporary, &serde_json::to_vec_pretty(&document)?)?;
     if let Some(bytes) = &before {
@@ -656,8 +724,7 @@ fn register_thread(
             "Run index appeared during creation; new save is preserved"
         );
     }
-    fs::rename(&temporary, &index)
-        .context("New sandbox saved, but run-name registration failed")?;
+    fs::rename(&temporary, &index).context("New save written, but run-name registration failed")?;
     Ok(())
 }
 

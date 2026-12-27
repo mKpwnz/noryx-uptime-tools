@@ -1,8 +1,12 @@
 # Shared Git-directory location keeps the same dev entry across linked worktrees.
-function Export-DevBuild([string]$Version, [string]$SourceRoot, [bool]$Diagnostics = $true, [bool]$ToolsOnly = $false, [bool]$DevBuild = $Diagnostics) {
+function Export-DevBuild([string]$Version, [string]$SourceRoot, [bool]$Diagnostics = $true, [bool]$ToolsOnly = $false, [bool]$DevBuild = $Diagnostics, [bool]$VersionedDev = $false) {
     $common = & git rev-parse --path-format=absolute --git-common-dir
     if ($LASTEXITCODE -ne 0) { throw 'Cannot locate development output.' }
     $devRoot = Join-Path (Split-Path -Parent $common.Trim()) 'dev'
+    if ($VersionedDev) {
+        $devRoot = Join-Path $devRoot ("v" + $Version)
+        if (Test-Path -LiteralPath $devRoot) { throw "Development build already exists for $Version" }
+    }
     $exports = @(, @('target/release/noryx-uptime-tools.exe', 'noryx-uptime-tools.exe'))
     if (-not $ToolsOnly) {
         $exports += , @('target/release/noryx-component-lab.exe', 'component-lab/noryx-component-lab.exe')

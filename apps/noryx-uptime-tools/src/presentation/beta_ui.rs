@@ -389,6 +389,48 @@ impl Manager {
         }
 
         let mut body = div().w_full();
+        if area == Area::Diagnostics || area == Area::Services {
+            let extras = state
+                .analysis
+                .unavailable
+                .keys()
+                .filter(|key| key.starts_with("extra:"))
+                .count();
+            let show_extra = state.expanded.contains("compatibility-extras");
+            if extras > 0 && area == Area::Diagnostics {
+                let label = format!(
+                    "{} additional snapshot sections ({extras})",
+                    if show_extra { "Hide" } else { "Show" }
+                );
+                body = body.child(
+                    ui.island().p_3().mb_2().child(
+                        ui.button("toggle-extra-sections", label, false, true)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let set = &mut this.editor.beta.expanded;
+                                if !set.remove("compatibility-extras") {
+                                    set.insert("compatibility-extras".into());
+                                }
+                                cx.notify();
+                            })),
+                    ),
+                );
+            }
+            for (id, reason) in &state.analysis.unavailable {
+                if id.starts_with("extra:") && !show_extra {
+                    continue;
+                }
+                if service.is_some_and(|s| !s.contains_field(id)) {
+                    continue;
+                }
+                body = body.child(
+                    ui.island()
+                        .p_3()
+                        .mb_2()
+                        .child(ui.label(id.clone(), TEXT, FONT_BODY))
+                        .child(ui.meta(format!("Read only · {reason}"))),
+                );
+            }
+        }
         if area == Area::Overview {
             body = body.child(self.overview(cx));
             if let Some(saved) = &self.loaded

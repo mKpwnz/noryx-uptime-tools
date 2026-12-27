@@ -146,6 +146,18 @@ pub fn prepare_changes_with_progress(
     let source_metadata = metadata_bytes(source)?;
     let ids: BTreeSet<_> = selected_ids.iter().collect();
     ensure!(ids.len() == selected_ids.len(), "Duplicate selection");
+    let mut resolved = packs::locked(installed, &save.active, sdk);
+    for id in selected_ids {
+        let mut options = installed.iter().filter(|p| &p.manifest.id == id);
+        if let Some(p) = options.next() {
+            ensure!(
+                options.next().is_none(),
+                "Multiple copies of {id}. Choose the source folder for this addition."
+            );
+            resolved.push(p.clone());
+        }
+    }
+    let installed = resolved.as_slice();
     let index: BTreeMap<_, _> = installed
         .iter()
         .map(|p| (p.manifest.id.as_str(), p))
@@ -172,7 +184,7 @@ pub fn prepare_changes_with_progress(
             format!("Install {id} first so its content type can be checked before removal")
         })?;
         removal_check(&save, pack)?;
-        let _ = packs::validate(sdk, pack)?;
+        // Already verified by packs::locked for this fresh plan.
     }
     let selected: Vec<_> = selected_ids
         .iter()
@@ -196,18 +208,13 @@ pub fn prepare_changes_with_progress(
             continue;
         }
         progress(&format!("Validating existing mod: {}", old.id));
-        let pack = index
-            .get(old.id.as_str())
-            .with_context(|| format!("Existing save mod {} is missing from this folder", old.id))?;
-        let range = VersionReq::parse(&format!("^{}", old.version))?;
-        let version = Version::parse(&pack.manifest.version)?;
-        ensure!(
-            range.matches(&version),
-            "Existing mod {} is outside the save's compatible version range",
-            old.id
-        );
-        versions.insert(old.id.clone(), version);
-        let _ = packs::validate(sdk, pack)?;
+        let pack = index.get(old.id.as_str()).with_context(|| {
+            format!(
+                "Missing exact copy of {} v{} with the saved hash",
+                old.id, old.version
+            )
+        })?;
+        versions.insert(old.id.clone(), Version::parse(&pack.manifest.version)?);
     }
     let mut additions: Vec<ActivePack> = Vec::new();
     for pack in &selected {
@@ -355,7 +362,10 @@ pub(crate) fn metadata_bytes(source: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-fn check_cycles(versions: &BTreeMap<String, Version>, index: &BTreeMap<&str, &Pack>) -> Result<()> {
+pub(crate) fn check_cycles(
+    versions: &BTreeMap<String, Version>,
+    index: &BTreeMap<&str, &Pack>,
+) -> Result<()> {
     let mut unresolved: BTreeSet<_> = versions.keys().cloned().collect();
     for _ in 0..versions.len() {
         if unresolved.is_empty() {
@@ -648,6 +658,7 @@ mod tests {
                 aliases: Vec::new(),
                 blocked: None,
                 manifest: packs::Manifest {
+                    script: None,
                     id: id.into(),
                     version: "0.1.0".into(),
                     content: vec!["hardware".into()],

@@ -2,17 +2,6 @@ use super::*;
 
 pub(super) use noryx_ui::Tone;
 
-fn list(id: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-}
-
 impl Manager {
     pub(super) fn mod_card(
         &self,
@@ -67,6 +56,7 @@ impl Manager {
         } else {
             pack.manifest.id.clone()
         };
+        let note = format!("{note} · {}", self.mod_index.origin(pack));
         self.mod_card(
             &pack.manifest.id,
             &pack.manifest.version,
@@ -82,18 +72,82 @@ impl Manager {
 
     pub(super) fn installed_cards(&self, cx: &Context<Self>) -> Div {
         let ui = self.ui;
-        let mut list = list("installed-mod-cards");
+
         let old: BTreeSet<_> = self
             .loaded
             .as_ref()
             .map(|save| save.active.iter().map(|p| p.id.as_str()).collect())
             .unwrap_or_default();
-        for pack in self.installed.iter().take(1024) {
-            list = list.child(
-                self.installed_card(pack, old.contains(pack.manifest.id.as_str()), cx)
-                    .flex_none(),
-            );
+        let mut copies = BTreeMap::<&str, Vec<usize>>::new();
+        for (i, p) in self.alternatives.iter().enumerate() {
+            copies.entry(&p.manifest.id).or_default().push(i);
         }
+        let mut rows = Vec::new();
+        // Most catalogs have one copy per ID. Index those directly, without
+        // allocating or walking the complete list on each scroll event.
+        if !copies.is_empty() {
+            rows.reserve(self.installed.len() + self.alternatives.len());
+            for pack in &self.installed {
+                rows.push(Ok(pack));
+                if let Some(alternatives) = copies.get(pack.manifest.id.as_str()) {
+                    rows.extend(alternatives.iter().copied().map(Err));
+                }
+            }
+        }
+        let count = if rows.is_empty() {
+            self.installed.len()
+        } else {
+            rows.len()
+        };
+        let mut list = self.installed_window.render(
+            "installed-mod-cards",
+            &self.scrolls[scrollbars::Area::Installed as usize],
+            count,
+            |i| match rows
+                .get(i)
+                .copied()
+                .unwrap_or_else(|| Ok(&self.installed[i]))
+            {
+                Ok(pack) => self.installed_card(pack, old.contains(pack.manifest.id.as_str()), cx),
+                Err(index) => {
+                    let other = &self.alternatives[index];
+                    let id = other.manifest.id.clone();
+                    let enabled = !self.is_busy() && !self.additions.contains(&id);
+                    let mut button = ui.action(
+                        format!("use-copy-{index}"),
+                        "Use this copy",
+                        Tone::Primary,
+                        enabled,
+                    );
+                    if enabled {
+                        button = button.on_click(cx.listener(move |this, _, _, cx| {
+                            if this.is_busy() || this.additions.contains(&id) {
+                                return;
+                            }
+                            if let Some(selected) =
+                                this.installed.iter_mut().find(|p| p.manifest.id == id)
+                                && let Some(candidate) = this
+                                    .alternatives
+                                    .get_mut(index)
+                                    .filter(|p| p.manifest.id == id)
+                            {
+                                std::mem::swap(selected, candidate);
+                                this.plan = None;
+                                this.refresh_dependency_guards();
+                                cx.notify();
+                            }
+                        }));
+                    }
+                    self.mod_card(
+                        &other.manifest.id,
+                        &other.manifest.version,
+                        format!("Alternative copy · {}", self.mod_index.origin(other)),
+                        Tone::Neutral,
+                        button,
+                    )
+                }
+            },
+        );
         if self.installed.is_empty() {
             list = list.child(ui.meta("No installed mods found. Check Settings.").p_2());
         }
@@ -154,33 +208,39 @@ impl Manager {
             .as_ref()
             .map(|save| save.active.as_slice())
             .unwrap_or_default();
-        let mut list = list("registered-mod-cards");
-        for pack in old.iter().take(256) {
-            list = list.child(self.registered_card(pack, cx));
-        }
-        for id in self.additions.iter().take(128) {
-            let selected = id.clone();
-            let version = self
-                .installed
-                .iter()
-                .find(|pack| pack.manifest.id == *id)
-                .map_or("?", |pack| pack.manifest.version.as_str());
-            let button = ui
-                .action(
-                    format!("undo-add-{id}"),
-                    "Undo",
+        let additions: Vec<_> = self.additions.iter().take(128).collect();
+        let mut list = self.registered_window.render(
+            "registered-mod-cards",
+            &self.scrolls[scrollbars::Area::Registered as usize],
+            old.len() + additions.len(),
+            |i| {
+                if let Some(pack) = old.get(i) {
+                    return self.registered_card(pack, cx);
+                }
+                let id = additions[i - old.len()];
+                let selected = id.clone();
+                let version = self
+                    .installed
+                    .iter()
+                    .find(|pack| pack.manifest.id == *id)
+                    .map_or("?", |pack| pack.manifest.version.as_str());
+                let button = ui
+                    .action(
+                        format!("undo-add-{id}"),
+                        "Undo",
+                        Tone::Success,
+                        !self.is_busy(),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(selected.clone(), cx)));
+                self.mod_card(
+                    id,
+                    version,
+                    "Pending addition".into(),
                     Tone::Success,
-                    !self.is_busy(),
+                    button,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle(selected.clone(), cx)));
-            list = list.child(self.mod_card(
-                id,
-                version,
-                "Pending addition".into(),
-                Tone::Success,
-                button,
-            ));
-        }
+            },
+        );
         if old.is_empty() && self.additions.is_empty() {
             list = list.child(ui.meta("No mods in this snapshot yet.").p_2());
         }

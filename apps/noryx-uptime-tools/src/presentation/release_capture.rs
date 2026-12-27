@@ -187,6 +187,7 @@ pub(super) fn manager(
             aliases: Vec::new(),
             manifest: packs::Manifest {
                 id: (*id).into(),
+                script: None,
                 version: (*version).into(),
                 content: vec!["hardware".into()],
                 kind: vec!["content".into()],
@@ -393,6 +394,7 @@ fn dependency_demo(this: &mut Manager, cx: &mut Context<Manager>) {
             manifest: packs::Manifest {
                 id: (*id).into(),
                 version: (*version).into(),
+                script: None,
                 content: vec!["hardware".into()],
                 kind: vec!["content".into()],
                 affects_gameplay: true,
@@ -406,6 +408,7 @@ fn dependency_demo(this: &mut Manager, cx: &mut Context<Manager>) {
         blocked: None,
         manifest: packs::Manifest {
             id: "com.noryx.scenarios".into(),
+            script: None,
             version: "0.1.0".into(),
             content: vec!["scenarios".into()],
             kind: vec!["content".into()],

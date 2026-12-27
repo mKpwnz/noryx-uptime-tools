@@ -132,86 +132,126 @@ impl FieldDef {
     }
 }
 impl Analysis {
+    pub(in crate::save) fn service_values(&mut self, settings: &Value) {
+        let mut known = std::collections::BTreeSet::new();
+        for (group, name, field, kind) in [
+            (
+                "db",
+                "Database auto failover",
+                "auto_failover_enabled",
+                FieldKind::Bool,
+            ),
+            (
+                "db",
+                "Default backup retention (days)",
+                "default_backup_retention_days",
+                FieldKind::Integer(1, 365),
+            ),
+            (
+                "vms",
+                "VM anti-affinity",
+                "anti_affinity_enabled",
+                FieldKind::Bool,
+            ),
+            (
+                "cdn",
+                "CDN compression",
+                "compression_enabled",
+                FieldKind::Bool,
+            ),
+            (
+                "cdn",
+                "Default cache TTL (seconds)",
+                "default_cache_ttl_secs",
+                FieldKind::Integer(0, 604800),
+            ),
+            (
+                "lb",
+                "Load balancer health check (seconds)",
+                "health_check_secs",
+                FieldKind::Integer(1, 3600),
+            ),
+            (
+                "lb",
+                "Load balancer algorithm",
+                "algorithm",
+                FieldKind::Choice(vec![
+                    "RoundRobin".into(),
+                    "LeastConn".into(),
+                    "IpHash".into(),
+                ]),
+            ),
+            (
+                "functions",
+                "Functions distribution",
+                "lb_strategy",
+                FieldKind::Choice(vec![
+                    "RoundRobin".into(),
+                    "LeastLoaded".into(),
+                    "FirstHost".into(),
+                ]),
+            ),
+            (
+                "k8s",
+                "Kubernetes pod density",
+                "pod_density_cap",
+                FieldKind::Integer(1, 250),
+            ),
+        ] {
+            known.insert((group, field));
+            let id = format!("service:{group}:{field}");
+            let value = get(settings, group).and_then(|v| get(v, field));
+            let Some(value) = value else {
+                self.unavailable
+                    .insert(id, format!("{name} · Missing field"));
+                continue;
+            };
+            if !kind.supports(value) {
+                self.unavailable
+                    .insert(id, format!("{name} · Unexpected type ({})", text(value)));
+                continue;
+            }
+            let def = FieldDef::new(
+                id.clone(),
+                Area::Services,
+                name,
+                "service_settings",
+                vec![Selector::named(group), Selector::named(field)],
+                value.clone(),
+                kind,
+            );
+            if let Err(error) = def.parse(&def.input(value)) {
+                self.unavailable
+                    .insert(id, format!("{name} · {} · {error}", text(value)));
+                continue;
+            }
+            self.fields.push(def);
+        }
+        for (group, values) in settings.as_map().into_iter().flatten() {
+            let Some(group) = group.as_str() else {
+                continue;
+            };
+            for (field, val) in values.as_map().into_iter().flatten().take(128) {
+                if self.unavailable.len() > 512 {
+                    break;
+                }
+                if let Some(key) = field.as_str()
+                    && !known.contains(&(group, key))
+                {
+                    self.unavailable.insert(
+                        format!("service:{group}:{key}"),
+                        format!("Unmapped · {} · preserved as saved", text(val)),
+                    );
+                }
+            }
+        }
+    }
     pub(super) fn services(&mut self, saved: &Save) {
         if let Ok(settings) = saved.section("service_settings") {
-            for (group, name, field, kind) in [
-                (
-                    "db",
-                    "Database auto failover",
-                    "auto_failover_enabled",
-                    FieldKind::Bool,
-                ),
-                (
-                    "db",
-                    "Default backup retention (days)",
-                    "default_backup_retention_days",
-                    FieldKind::Integer(1, 365),
-                ),
-                (
-                    "vms",
-                    "VM anti-affinity",
-                    "anti_affinity_enabled",
-                    FieldKind::Bool,
-                ),
-                (
-                    "cdn",
-                    "CDN compression",
-                    "compression_enabled",
-                    FieldKind::Bool,
-                ),
-                (
-                    "cdn",
-                    "Default cache TTL (seconds)",
-                    "default_cache_ttl_secs",
-                    FieldKind::Integer(0, 604800),
-                ),
-                (
-                    "lb",
-                    "Load balancer health check (seconds)",
-                    "health_check_secs",
-                    FieldKind::Integer(1, 3600),
-                ),
-                (
-                    "lb",
-                    "Load balancer algorithm",
-                    "algorithm",
-                    FieldKind::Choice(vec![
-                        "RoundRobin".into(),
-                        "LeastConn".into(),
-                        "IpHash".into(),
-                    ]),
-                ),
-                (
-                    "functions",
-                    "Functions distribution",
-                    "lb_strategy",
-                    FieldKind::Choice(vec![
-                        "RoundRobin".into(),
-                        "LeastLoaded".into(),
-                        "FirstHost".into(),
-                    ]),
-                ),
-                (
-                    "k8s",
-                    "Kubernetes pod density",
-                    "pod_density_cap",
-                    FieldKind::Integer(1, 250),
-                ),
-            ] {
-                if let Some(value) = get(&settings, group)
-                    .and_then(|v| get(v, field))
-                    .filter(|v| kind.supports(v))
-                {
-                    self.fields.push(FieldDef::new(
-                        format!("service:{group}:{field}"),
-                        Area::Services,
-                        name,
-                        "service_settings",
-                        vec![Selector::named(group), Selector::named(field)],
-                        value.clone(),
-                        kind,
-                    ));
-                }
+            self.service_values(&settings);
+            if saved.raw[4] <= crate::save::schema::NATIVE {
+                self.unavailable
+                    .retain(|_, reason| !reason.starts_with("Unmapped"));
             }
         }
         if let Ok(policy) = saved.section("business_policy")
@@ -278,6 +318,12 @@ impl Analysis {
                 .as_ref()
                 .and_then(Value::as_array)
                 .map(|values| values.iter().any(|v| v.as_str() == Some(tag)));
+            if saved.raw[4] > crate::save::schema::NATIVE && default.is_none() {
+                self.unavailable.insert(
+                    format!("unlock:{tag}"),
+                    format!("{name} · Missing or invalid scenario default. Unlock unavailable."),
+                );
+            }
             if let (Some(default), Some(explicit)) = (default, explicit) {
                 let mut record = Record {
                     numbers: BTreeMap::new(),
@@ -335,6 +381,16 @@ impl Analysis {
                     && let Some(base_count) =
                         get(base, "control_plane_replicas").and_then(Value::as_i64)
                 {
+                    if saved.raw[4] > crate::save::schema::NATIVE
+                        && get(overrides, tag).is_some_and(|v| v.as_i64().is_none())
+                    {
+                        self.unavailable.insert(
+                            format!("replicas:{tag}"),
+                            format!("{name} · Invalid replica target. No default substituted."),
+                        );
+                        self.records.push(record);
+                        continue;
+                    }
                     let count = get(overrides, tag)
                         .cloned()
                         .unwrap_or_else(|| base_count.into());

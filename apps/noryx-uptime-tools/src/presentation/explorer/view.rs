@@ -4,6 +4,52 @@ impl Manager {
     pub(super) fn package_info(&self, p: &Package, cx: &Context<Self>) -> Div {
         let ui = self.ui;
         let m = &p.pack.manifest;
+        if p.vanilla {
+            return ui
+                .island()
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(ui.label(format!("Vanilla  ·  Uptime {}", m.version), TEXT, FONT_BODY))
+                .child(
+                    ui.meta("Base game catalog. Availability depends on your site and scenario."),
+                )
+                .when(
+                    self.explorer
+                        .selected()
+                        .is_some_and(|m| m.chassis.is_some()),
+                    |panel| {
+                        panel.child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    ui.button("vanilla-models", "Choose model folder", false, true)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.choose_references(window, cx)
+                                        })),
+                                )
+                                .when_some(self.explorer.references.as_ref(), |row, path| {
+                                    row.child(
+                                        ui.button("clear-models", "Clear", false, true).on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.set_references(None, cx)
+                                            }),
+                                        ),
+                                    )
+                                    .child(ui.meta(format!(
+                                        "{} matched · {}",
+                                        p.models.iter().filter(|m| m.path.is_some()).count(),
+                                        crate::platform::display_path(path)
+                                    )))
+                                }),
+                        )
+                    },
+                )
+                .children(p.warnings.iter().take(6).map(|w| ui.meta(w.clone())));
+        }
         let mut header = div()
             .flex()
             .gap_2()
@@ -223,7 +269,7 @@ impl Manager {
                     .child(ui.meta(format!("{}   /   {}", model.category, model.id))),
             )
             .child(
-                ui.button("explorer-details", "Mod details", false, true)
+                ui.button("explorer-details", "Details", false, true)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.explorer.body.scroll_to_start();
                         this.explorer.details = true;
@@ -239,10 +285,24 @@ impl Manager {
             .flex_col()
             .gap_3()
             .child(header);
+        let panel = panel.when(model.chassis.is_some() && model.path.is_some(), |panel| {
+            panel.child(
+                ui.meta("External reference · Model may differ from your installed Uptime version"),
+            )
+        });
         if let Some(error) = &s.message {
             return panel.child(ui.meta(error.clone()));
         }
-        if model.path.is_none() {
+        let panel = panel.when(model.has_viewer() && model.path.is_none(), |p| {
+            p.child(ui.meta(if s.original {
+                model.preview().map_or("Uptime model", |p| p.caption())
+            } else if s.mesh.is_some() {
+                "SDK sketch"
+            } else {
+                "Loading preview…"
+            }))
+        });
+        if !model.has_viewer() {
             return panel.child(ui.meta("This package has no matching local 3D model."));
         }
         let owner = cx.entity().downgrade();

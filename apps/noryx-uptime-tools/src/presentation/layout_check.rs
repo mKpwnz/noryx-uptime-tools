@@ -285,10 +285,10 @@ pub(super) fn schedule(handle: ManagerWindow, folder: PathBuf, cx: &mut App) {
 
 fn demo_update() -> Result<crate::update::Release> {
     crate::update::parse_release(&serde_json::json!({
-        "tag_name": "v0.1.6", "draft": false, "prerelease": false,
+        "tag_name": "v0.1.12", "draft": false, "prerelease": false,
         "body": "# Update preview\n\n- Synthetic layout fixture; never downloaded.",
         "assets": [{ "name": "noryx-uptime-tools.exe", "state": "uploaded",
-            "browser_download_url": "https://github.com/mKpwnz/noryx-uptime-tools/releases/download/v0.1.6/noryx-uptime-tools.exe",
+            "browser_download_url": "https://github.com/mKpwnz/noryx-uptime-tools/releases/download/v0.1.12/noryx-uptime-tools.exe",
             "digest": format!("sha256:{}", "0".repeat(64)), "size": 1024 }]
     }), env!("CARGO_PKG_VERSION"))?.ok_or_else(|| anyhow::anyhow!("Demo update not available"))
 }

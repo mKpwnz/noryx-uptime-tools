@@ -11,6 +11,49 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Bounded, local list commands. Keep temporary output and configuration in the
+/// caller's fresh job directory, with no inherited stdin or console window.
+pub fn query(cmd: &mut Command, work: &Path) -> Result<Vec<u8>> {
+    crate::save::regular_path(Path::new(cmd.get_program()))?;
+    let output = work.join("query.out");
+    let errors = work.join("query.err");
+    cmd.current_dir(work)
+        .env("APPDATA", work)
+        .env("XDG_DATA_HOME", work)
+        .env("XDG_CONFIG_HOME", work)
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(&output)?)
+        .stderr(fs::File::create(&errors)?);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = cmd.spawn()?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            if !status.success() {
+                let detail = crate::save::bounded_read(&errors, 1024 * 1024)?;
+                anyhow::bail!(
+                    "Uptime rejected the query: {}",
+                    String::from_utf8_lossy(&detail)
+                        .chars()
+                        .take(900)
+                        .collect::<String>()
+                );
+            }
+            return crate::save::bounded_read(&output, 8 * 1024 * 1024);
+        }
+        if start.elapsed() > Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("Uptime timed out reading the catalog");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 pub struct Session {
     child: Child,
     input: ChildStdin,
@@ -96,12 +139,15 @@ impl Session {
                 ])
                 .arg("--world")
                 .arg(work.join("bootstrap.save"))
-                .arg("--mods-dir")
-                .arg(mods)
-                .arg("--enable-mods")
-                .arg(pack)
                 .arg("--host-token")
                 .arg(host_token.as_deref().context("Profile token missing")?);
+            if !pack.is_empty() {
+                command
+                    .arg("--mods-dir")
+                    .arg(mods)
+                    .arg("--enable-mods")
+                    .arg(pack);
+            }
         }
         #[cfg(windows)]
         {
@@ -194,11 +240,19 @@ impl Session {
         anyhow::bail!("Native reply {key} not found within frame limit")
     }
 
-    pub fn save(&mut self, path: &Path) -> Result<()> {
+    pub(crate) fn write_sample(&mut self, path: &Path) -> Result<()> {
         ensure!(!path.exists(), "Never overwrite an existing native save");
         self.send(json!({"Save":{"path":path,"marker":null}}))?;
         self.take("Saved")?;
-        crate::save::read(path)?;
+        Ok(())
+    }
+    pub fn save(&mut self, path: &Path) -> Result<()> {
+        self.write_sample(path)?;
+        let saved = crate::save::read(path)?;
+        ensure!(
+            self.hello["save_version"].as_u64() == Some(u64::from(saved.raw[4])),
+            "Uptime reported a different save version. No snapshot was published."
+        );
         Ok(())
     }
 

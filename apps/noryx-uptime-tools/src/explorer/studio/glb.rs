@@ -3,6 +3,7 @@
 use super::{Marker, Mesh, Part, Vertex};
 use crate::save::bounded_read;
 use anyhow::{Context, Result, bail, ensure};
+use glam::Vec3;
 use image::{ImageFormat, ImageReader, RgbaImage};
 use serde_json::Value;
 use std::{collections::HashMap, path::Path, sync::Arc};
@@ -141,6 +142,41 @@ impl<'a> Document<'a> {
         self.textures.insert(id, t.clone());
         Ok(t)
     }
+    fn colors(&self, attr: &Value, n: usize) -> Result<Vec<[f32; 3]>> {
+        if attr.is_null() {
+            return Ok(vec![[1.; 3]; n]);
+        }
+        let a = &self.root["accessors"][index(attr)?];
+        let width = match a["type"].as_str() {
+            Some("VEC3") => 3,
+            Some("VEC4") => 4,
+            _ => bail!("Expected RGB or RGBA vertex colours"),
+        };
+        let size = match index(&a["componentType"])? {
+            5121 if a["normalized"] == true => 1,
+            5123 if a["normalized"] == true => 2,
+            5126 => 4,
+            _ => bail!("Invalid GLB vertex colour encoding"),
+        };
+        ensure!(index(&a["count"])? == n, "Mismatched vertex colour count");
+        self.rows(a, width * size, n)?
+            .map(|row| {
+                let rgb: [f32; 3] = std::array::from_fn(|i| match size {
+                    1 => row[i] as f32 / 255.,
+                    2 => {
+                        u16::from_le_bytes(row[2 * i..2 * i + 2].try_into().unwrap()) as f32
+                            / 65535.
+                    }
+                    _ => f32::from_le_bytes(row[4 * i..4 * i + 4].try_into().unwrap()),
+                });
+                ensure!(
+                    rgb.iter().all(|v| (0.0..=1.0).contains(v)),
+                    "Invalid linear vertex colour"
+                );
+                Ok(rgb)
+            })
+            .collect()
+    }
     fn mesh(mut self) -> Result<Mesh> {
         let mut mesh = Mesh {
             parts: vec![],
@@ -161,8 +197,10 @@ impl<'a> Document<'a> {
             let attrs = &p["attributes"];
             let positions = self.floats::<3>(&attrs["POSITION"], vertices)?;
             let n = positions.len();
-            vertices -= n;
-            let normals = self.floats::<3>(&attrs["NORMAL"], n)?;
+            let normals = attrs
+                .get("NORMAL")
+                .map(|value| self.floats::<3>(value, n))
+                .transpose()?;
             let m = if p["material"].is_null() {
                 &Value::Null
             } else {
@@ -173,11 +211,9 @@ impl<'a> Document<'a> {
                 pbr["baseColorFactor"][k]
                     .as_f64()
                     .unwrap_or(1.)
-                    .clamp(0., 1.)
-                    .powf(0.45) as f32
-                    * 264.
-                    + 3.
+                    .clamp(0., 1.) as f32
             });
+            let colors = self.colors(&attrs["COLOR_0"], n)?;
             let material = [
                 pbr["metallicFactor"].as_f64().unwrap_or(1.).clamp(0., 1.) as f32,
                 pbr["roughnessFactor"]
@@ -193,10 +229,12 @@ impl<'a> Document<'a> {
                 (self.floats::<2>(&attrs[key], n)?, Some(self.texture(&tex)?))
             };
             ensure!(
-                normals.len() == n && uv.len() == n,
+                normals.as_ref().is_none_or(|values| values.len() == n) && uv.len() == n,
                 "Mismatched vertex data"
             );
-            let a = &self.root["accessors"][index(&p["indices"])?];
+            let a = &self.root["accessors"]
+                [index(&p["indices"]).context("Missing or invalid triangle indices")?];
+            ensure!(a["type"] == "SCALAR", "Expected scalar indices");
             let size = match index(&a["componentType"])? {
                 5121 => 1,
                 5123 => 2,
@@ -213,21 +251,60 @@ impl<'a> Document<'a> {
             }
             ensure!(ids.len().is_multiple_of(3), "Invalid triangles");
             indices -= ids.len();
-            mesh.parts.push(Part {
-                vertices: positions
+            let points = if let Some(normals) = normals {
+                positions
                     .into_iter()
                     .zip(normals)
                     .zip(uv)
-                    .map(|((p, n), uv)| Vertex { p, n, uv })
-                    .collect(),
+                    .zip(colors)
+                    .map(|(((p, n), uv), tint)| Vertex { p, n, uv, tint })
+                    .collect::<Vec<_>>()
+            } else {
+                // A shared corner can belong to faces with different normals.
+                ensure!(ids.len() <= vertices, "Preview vertex budget exceeded");
+                let points = flat_vertices(&positions, &uv, &colors, &ids);
+                ids = (0..points.len()).collect();
+                points
+            };
+            if points.is_empty() {
+                continue;
+            }
+            vertices -= points.len();
+            mesh.parts.push(Part {
+                vertices: points,
                 ids,
                 color,
                 material,
                 texture,
             });
         }
+        ensure!(!mesh.parts.is_empty(), "No drawable GLB triangles");
         Ok(mesh)
     }
+}
+
+fn flat_vertices(
+    positions: &[[f32; 3]],
+    uv: &[[f32; 2]],
+    colors: &[[f32; 3]],
+    ids: &[usize],
+) -> Vec<Vertex> {
+    let mut vertices = Vec::with_capacity(ids.len());
+    for face in ids.chunks_exact(3) {
+        let [a, b, c] = [face[0], face[1], face[2]].map(|i| Vec3::from_array(positions[i]));
+        let Some(normal) = (b - a).cross(c - a).try_normalize() else {
+            continue;
+        };
+        for &i in face {
+            vertices.push(Vertex {
+                p: positions[i],
+                n: normal.to_array(),
+                uv: uv[i],
+                tint: colors[i],
+            });
+        }
+    }
+    vertices
 }
 
 pub(super) fn load(path: &Path) -> Result<Mesh> {
@@ -266,10 +343,73 @@ pub(super) fn load(path: &Path) -> Result<Mesh> {
 }
 
 #[test]
+fn normalized_colors_use_rgb_not_alpha_and_respect_stride() {
+    let mut doc = Document {
+        root: serde_json::json!({"bufferViews":[{"buffer":0,"byteLength":8,"byteStride":4}],
+          "accessors":[{"bufferView":0,"type":"VEC3","componentType":5121,"normalized":true,"count":2}]}),
+        bin: &[255, 0, 0, 0, 0, 255, 0, 255],
+        textures: Default::default(),
+        pixels: 0,
+    };
+    assert_eq!(
+        doc.colors(&0.into(), 2).unwrap(),
+        [[1., 0., 0.], [0., 1., 0.]]
+    );
+    doc.root["accessors"][0]["normalized"] = false.into();
+    assert!(doc.colors(&0.into(), 2).is_err());
+    assert_eq!(doc.colors(&Value::Null, 1).unwrap(), [[1.; 3]]);
+}
+
+#[test]
 fn rejects_truncated_and_overflowing_chunks() {
     assert!(Document::parse(b"glTF").is_err());
     let mut raw = *b"glTF\x02\0\0\0\x14\0\0\0\xff\xff\xff\xffJSON";
     assert!(Document::parse(&raw).is_err());
     raw[12..16].fill(0);
     assert!(Document::parse(&raw).is_err());
+}
+
+#[test]
+fn missing_normals_keep_hard_edges_and_vertex_attributes() {
+    let positions = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    let uv = [[0., 0.], [1., 0.], [0., 1.], [1., 1.]];
+    let points = flat_vertices(&positions, &uv, &positions, &[0, 1, 2, 0, 3, 1, 0, 0, 0]);
+    assert_eq!(points.len(), 6);
+    assert!(points[..3].iter().all(|v| v.n == [0., 0., 1.]));
+    assert!(points[3..].iter().all(|v| v.n == [0., 1., 0.]));
+    assert_eq!(points[4].uv, uv[3]);
+    assert_eq!(points[4].tint, positions[3]);
+}
+
+#[test]
+fn document_allows_absent_but_rejects_broken_normals() {
+    let mut data = Vec::new();
+    for x in [0_f32, 0., 0., 1., 0., 0., 0., 1., 0.] {
+        data.extend(x.to_le_bytes());
+    }
+    data.extend([0, 1, 2]);
+    let root = serde_json::json!({
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],
+        "accessors":[{"bufferView":0,"type":"VEC3","count":3,"componentType":5126},
+        {"bufferView":1,"type":"SCALAR","count":3,"componentType":5121}],
+        "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":3}]
+    });
+    let make = |root| Document {
+        root,
+        bin: &data,
+        textures: Default::default(),
+        pixels: 0,
+    };
+    let m = make(root.clone()).mesh().unwrap();
+    assert_eq!(m.parts[0].ids, [0, 1, 2]);
+    assert_eq!(m.parts[0].vertices[0].n, [0., 0., 1.]);
+    let mut broken = root.clone();
+    broken["meshes"][0]["primitives"][0]["attributes"]["NORMAL"] = 8.into();
+    assert!(make(broken).mesh().is_err());
+    let mut normal = root;
+    normal["meshes"][0]["primitives"][0]["attributes"]["NORMAL"] = 0.into();
+    assert_eq!(
+        make(normal).mesh().unwrap().parts[0].vertices[1].n,
+        [1., 0., 0.]
+    );
 }

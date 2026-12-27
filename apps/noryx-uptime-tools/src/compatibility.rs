@@ -5,6 +5,57 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+fn legacy_root(original: &[u8]) -> Result<rmpv::Value> {
+    ensure!(
+        save::legacy_header(original),
+        "Not a supported legacy snapshot"
+    );
+    let mut cursor = std::io::Cursor::new(&original[5..]);
+    let old = rmpv::decode::read_value_with_max_depth(&mut cursor, 128)?;
+    ensure!(
+        cursor.position() as usize + 5 == original.len(),
+        "Unexpected legacy data"
+    );
+    let mut keys = std::collections::BTreeSet::new();
+    for (key, _) in old.as_map().context("Expected a named legacy map")? {
+        let name = key.as_str().context("Invalid legacy key")?;
+        ensure!(
+            !name.is_empty() && keys.insert(name),
+            "Ambiguous legacy field"
+        );
+    }
+    if original[4] == 32 {
+        ensure!(
+            save::field(&old, "cash")?.as_i64().is_some()
+                && save::field(&old, "now")?.as_u64().is_some()
+                && save::field(&old, "current_site")?.is_str()
+                && save::field(&old, "scenario_id")?.is_str()
+                && save::field(&old, "config")?.is_map()
+                && save::field(&old, "base_config")?.is_map()
+                && save::field(&old, "customers")?.is_map()
+                && save::field(&old, "racks")?.is_array()
+                && save::field(save::field(&old, "pool")?, "hosts")?.is_array()
+                && !keys.contains("mods"),
+            "Unrecognized CSIM 32 structure. Open this snapshot in Uptime first."
+        );
+    }
+    Ok(old)
+}
+
+fn customer_ids(root: &rmpv::Value) -> Result<std::collections::BTreeSet<u64>> {
+    let customers = save::field(root, "customers")?
+        .as_map()
+        .context("Unknown customer map")?;
+    let mut ids = std::collections::BTreeSet::new();
+    for (key, _) in customers {
+        ensure!(
+            ids.insert(key.as_u64().context("Unknown customer ID")?),
+            "Duplicate customer ID"
+        );
+    }
+    Ok(ids)
+}
+
 /// Only an owned copy enters the runner; the supplied source is never loaded.
 pub fn prepare_copy(
     game: &Path,
@@ -22,6 +73,7 @@ pub fn prepare_copy(
         save::legacy_header(&original),
         "Expected a recognized older CSIM envelope"
     );
+    let old = legacy_root(&original)?;
     let copy = work.join("isolated-input.save");
     let converted = work.join("converted.save");
     let mut file = fs::OpenOptions::new()
@@ -32,8 +84,6 @@ pub fn prepare_copy(
     file.write_all(&original)?;
     file.sync_all()?;
     drop(file);
-    let old =
-        rmpv::decode::read_value_with_max_depth(&mut std::io::Cursor::new(&original[5..]), 128)?;
     if let Some((_, registry)) = old
         .as_map()
         .context("Legacy root is not a map")?
@@ -72,6 +122,39 @@ pub fn prepare_copy(
             &mut std::io::Cursor::new(&saved.raw[5..]),
             128,
         )?;
+        ensure!(
+            saved.active.is_empty(),
+            "Unexpected packages after conversion"
+        );
+        let probe = work.join("reload.save");
+        session.reload_and_save(&converted, &probe)?;
+        let checked = save::read(&probe)?;
+        ensure!(
+            checked.active.is_empty()
+                && checked.summary == saved.summary
+                && checked.raw[4] == saved.raw[4],
+            "Reload did not preserve the converted world"
+        );
+        if original[4] == 32 {
+            ensure!(
+                customer_ids(&old)? == customer_ids(&new)?,
+                "Native conversion changed customer identities"
+            );
+            for (a, b, key) in [
+                (&old, &new, "racks"),
+                (
+                    save::field(&old, "pool")?,
+                    save::field(&new, "pool")?,
+                    "hosts",
+                ),
+            ] {
+                ensure!(
+                    save::field(a, key)?.as_array().map(Vec::len)
+                        == save::field(b, key)?.as_array().map(Vec::len),
+                    "Native upgrade changed {key} count"
+                );
+            }
+        }
         let mut invariants = serde_json::Map::new();
         for key in ["cash", "scenario_id", "now", "current_site"] {
             let before = save::field(&old, key)?;
@@ -199,6 +282,34 @@ pub fn create_copy(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "Read-only historical structure check, no runner"]
+    fn inspect_v32_structure() -> anyhow::Result<()> {
+        let raw = crate::save::bounded_read(
+            std::path::Path::new(&std::env::var("NORYX_V32")?),
+            crate::save::MAX_SAVE,
+        )?;
+        assert_eq!(crate::save::format_version(&raw), Some(32));
+        let root = super::legacy_root(&raw)?;
+        assert!(!super::customer_ids(&root)?.is_empty());
+        assert!(
+            crate::save::decode(raw)
+                .err()
+                .unwrap()
+                .is::<crate::save::LegacyFormat>()
+        );
+        Ok(())
+    }
+    #[test]
+    fn legacy_32_requires_named_structure_and_no_trailing_data() {
+        for raw in [
+            b"CSIM \x80".as_slice(),
+            b"CSIM \x80\xc0",
+            b"CSIM \x82\xa1a\xc0\xa1a\xc0",
+        ] {
+            assert!(super::legacy_root(raw).is_err());
+        }
+    }
     #[test]
     fn legacy_format_is_typed_and_never_accepted_by_header_relabeling() {
         let error = crate::save::decode(b"CSIM3\xc0".to_vec()).err().unwrap();

@@ -197,6 +197,41 @@ impl Manager {
 
     fn selection_placeholder(&self, cx: &Context<Self>) -> Div {
         let ui = self.ui;
+        if self.error
+            && self.selected_run.is_some()
+            && let Some(report) = &self.inspection
+        {
+            let mut rows = div().id("compatible-inspection").overflow_y_scroll();
+            for (key, value, status) in &report.rows {
+                rows = rows.child(
+                    ui.island()
+                        .p_3()
+                        .mb_2()
+                        .child(ui.label(key.clone(), TEXT, FONT_BODY))
+                        .when(!value.is_empty(), |d| d.child(ui.meta(value.clone())))
+                        .child(ui.meta(status.clone())),
+                );
+            }
+            return div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    ui.island()
+                        .p_4()
+                        .child(ui.label(
+                            format!("CSIM {} · Read-only inspection", report.version),
+                            TEXT,
+                            FONT_SECTION,
+                        ))
+                        .child(ui.meta(self.status.clone())),
+                )
+                .child(self.scroller(scrollbars::Area::Settings, rows, cx));
+        }
         div()
             .rounded(px(8.))
             .bg(ui.rgb(BG))
@@ -279,7 +314,14 @@ impl Manager {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(self.snapshot_header())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(self.snapshot_header()))
+                        .child(self.refresh_mod_button("editor-refresh-mods", cx)),
+                )
                 .child(
                     ui.island()
                         .p_4()
@@ -313,6 +355,7 @@ impl Manager {
             Page::Explorer => self.explorer_page(cx),
             Page::Settings => self.settings_page(cx),
             Page::Sandbox => self.creator_page(cx),
+            Page::Scenarios => self.scenario_page(cx),
             Page::Diagnostics => self.diagnostics_page(cx),
             Page::Updates => self.update_page(cx),
         }
