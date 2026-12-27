@@ -384,7 +384,7 @@ mod tests {
     fn ambiguous_reference_keeps_schematic() -> Result<()> {
         use super::super::{Model, products};
         let base = serde_json::json!({"kind":"host","sku":"ARM 2U","arch":"arm64","category":"balanced","physical_nics":2,"rack_units":2,"envelope":{"half_width_m":0.24,"height_m":0.089,"depth_m":0.7}});
-        let dir = tempfile::tempdir()?;
+        let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize()?)?;
         let root = dir.path();
         std::fs::create_dir(root.join("hosts"))?;
         for folder in [root.to_owned(), root.join("hosts")] {

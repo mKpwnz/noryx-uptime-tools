@@ -106,11 +106,30 @@ fn modern_edits_keep_header_unknown_bytes_and_mod_references() -> Result<()> {
     }
     Ok(())
 }
+#[cfg(unix)]
+#[test]
+fn linked_save_folder_is_rejected_before_inspection() -> Result<()> {
+    let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize()?)?;
+    let root = dir.path();
+    let saves = root.join("saves");
+    std::fs::create_dir(&saves)?;
+    let bytes = encode(schema::LAST + 1, &fixture());
+    std::fs::write(saves.join("future.save"), &bytes)?;
+    let link = root.join("linked");
+    std::os::unix::fs::symlink(&saves, &link)?;
+    let error = read_editor(&link.join("future.save"), None)
+        .err()
+        .context("unexpected access through a linked folder")?;
+    assert_eq!(error.to_string(), "Symbolic links are unsupported");
+    assert_eq!(std::fs::read(saves.join("future.save"))?, bytes);
+    Ok(())
+}
+
 #[test]
 fn future_inspection_keeps_values_when_writing_is_blocked() -> Result<()> {
     let mut world = fixture();
     for version in [schema::LAST + 1, 120] {
-        let dir = tempfile::tempdir()?;
+        let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize()?)?;
         let path = dir.path().join("future.save");
         let bytes = encode(version, &world);
         std::fs::write(&path, &bytes)?;
