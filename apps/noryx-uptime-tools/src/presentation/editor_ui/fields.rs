@@ -262,16 +262,25 @@ impl Manager {
 mod regression;
 
 impl Manager {
+    pub(in crate::presentation) fn has_editor_changes(&self) -> bool {
+        !self.additions.is_empty()
+            || !self.removals.is_empty()
+            || self
+                .editor
+                .fields
+                .iter()
+                .any(|field| field.editing || field.changed())
+            || self.editor.beta.pending()
+            || self.editor.beta.changed()
+    }
+
     pub(in crate::presentation) fn editor_ready(&self) -> bool {
         self.dependency_conflict().is_none()
             && self.loaded.is_some()
             && self.selected_save.is_some()
             && self.editor.fields.iter().all(|field| !field.editing)
             && !self.editor.beta.pending()
-            && (!self.additions.is_empty()
-                || !self.removals.is_empty()
-                || self.editor.fields.iter().any(FieldState::changed)
-                || self.editor.beta.changed())
+            && self.has_editor_changes()
     }
     pub(in crate::presentation) fn editor_draft(&self) -> Result<(String, Option<i64>)> {
         anyhow::ensure!(

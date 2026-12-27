@@ -7,6 +7,8 @@ pub(super) use timing::{MINIMUM_DISPLAY, present_activity};
 pub(super) enum Operation {
     Discover,
     Options,
+    RefreshMods,
+    StartRun,
     Create,
     Read,
     Review,
@@ -35,7 +37,7 @@ impl Operation {
             ],
             Self::Read => &[
                 ("read", "Read the snapshot and saved registrations"),
-                ("scan", "Scan installed mods"),
+                ("scan", "Match installed mods"),
                 (
                     "references",
                     "Check equipment references and removal safety",
@@ -56,6 +58,18 @@ impl Operation {
                 ("metadata", "Write title, metadata and receipt"),
                 ("verify", "Verify the original remains unchanged"),
             ],
+            Self::RefreshMods => &[
+                ("scan", "Read installed packs"),
+                ("verify", "Check snapshot references"),
+            ],
+            Self::StartRun => &[
+                ("scan", "Read installed packs"),
+                ("validate", "Verify versions, hashes and dependencies"),
+                ("new", "Create a private world"),
+                ("reload", "Reload and verify the snapshot"),
+                ("write", "Write a new snapshot and receipt"),
+                ("register", "Register the run with an index backup"),
+            ],
             Self::Options => &[
                 ("catalog", "Read maps and available line upgrades"),
                 ("templates", "Read native starting equipment"),
@@ -74,6 +88,8 @@ impl Operation {
     pub(super) fn title(self) -> &'static str {
         match self {
             Self::Discover => "Refreshing library",
+            Self::RefreshMods => "Refreshing mod list",
+            Self::StartRun => "Creating savegame",
             Self::Options => "Reading sandbox options",
             Self::Create => "Creating empty sandbox",
             Self::Read => "Reading snapshot",
@@ -132,10 +148,14 @@ impl Manager {
             return;
         };
         let installed = self.installed.clone();
+        let index = self.mod_index.clone();
         let task = cx.background_spawn(async move { crate::avatars::resolve(&installed, &cache) });
         cx.spawn(async move |this, cx| {
             if let Ok(avatars) = task.await {
                 drop(this.update(cx, |this, cx| {
+                    if !std::sync::Arc::ptr_eq(&index, &this.mod_index) || !this.avatars_enabled {
+                        return;
+                    }
                     this.avatars.extend(avatars);
                     cx.notify();
                 }));
@@ -190,6 +210,8 @@ impl Manager {
                 "Download the latest verified executable, replace this app and restart. Your savegames are preserved."
             }
             Operation::Discover => "Find Uptime, installed mod locations and saved snapshots.",
+            Operation::RefreshMods => "Read mod locations and update available packages.",
+            Operation::StartRun => "Create a separate savegame and verify it with Uptime.",
             Operation::Options => "Read maps, native EDD profiles and compatible line upgrades.",
             Operation::Create => {
                 "Create an empty native sandbox with your selected map, EDD and starting cash."

@@ -38,6 +38,7 @@ pub struct Finding {
 #[derive(Clone, Default)]
 pub struct Analysis {
     pub records: Vec<Record>,
+    pub unavailable: BTreeMap<String, String>,
     pub fields: Vec<FieldDef>,
     pub findings: Vec<Finding>,
     pub counts: BTreeMap<String, usize>,
@@ -164,6 +165,63 @@ impl Analysis {
         }
         result.workloads(saved);
         result.enrich(saved);
+        if saved.raw[4] > super::schema::NATIVE {
+            for (root, field, label) in [
+                ("auto_l3_enabled", None, "Automatic Layer 3 configuration"),
+                (
+                    "business_policy",
+                    Some("auto_approve_growth"),
+                    "Automatic customer growth",
+                ),
+                (
+                    "staff_policy",
+                    Some("auto_evacuate_stranded"),
+                    "Automatic evacuation",
+                ),
+            ] {
+                let value = saved.section(root).ok();
+                let flag = match field {
+                    Some(k) => value.as_ref().and_then(|v| get(v, k)),
+                    None => value.as_ref(),
+                };
+                if !flag.is_some_and(Value::is_bool) {
+                    result.unavailable.insert(
+                        format!("{root}.{}", field.unwrap_or("value")),
+                        format!(
+                            "{label} · {}",
+                            flag.map(|v| format!("Expected boolean, found {}", text(v)))
+                                .unwrap_or_else(|| "Missing flag".into())
+                        ),
+                    );
+                }
+            }
+            for root in saved.spans.keys().filter(|k| {
+                !super::schema::CORE.contains(&k.as_str())
+                    && !super::schema::MODERN.contains(&k.as_str())
+            }) {
+                result.unavailable.insert(
+                    format!("extra:{root}"),
+                    format!(
+                        "Additional section · {} · preserved as saved",
+                        saved
+                            .section(root)
+                            .map(|v| text(&v))
+                            .unwrap_or_else(|_| "Unavailable".into())
+                    ),
+                );
+            }
+            result.fields.retain(|def| {
+                if !matches!(def.kind, FieldKind::Text)
+                    && let Err(error) = def.parse(&def.input(&def.original))
+                {
+                    result
+                        .unavailable
+                        .insert(def.id.clone(), format!("{} · {error}", def.label));
+                    return false;
+                }
+                true
+            });
+        }
         result.integrity(saved);
         result.checks = diagnostics::build(saved, &result);
         result
@@ -549,6 +607,17 @@ impl Analysis {
                     FieldKind::Decimal(0.1, 10.),
                 ),
             ] {
+                if saved.raw[4] > super::schema::NATIVE
+                    && let Some(original) = get(object, field)
+                    && !kind.supports(original)
+                {
+                    let id = format!("{key}:{field}");
+                    self.unavailable.insert(
+                        id.clone(),
+                        format!("{title} · Unexpected type ({})", text(original)),
+                    );
+                    record.fields.push(id);
+                }
                 if let Some(original) = get(object, field).filter(|v| kind.supports(v)) {
                     let mut address = path.clone();
                     address.push(Selector::named(field));

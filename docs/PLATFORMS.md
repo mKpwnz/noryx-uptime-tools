@@ -2,14 +2,29 @@
 
 | Platform | Current development status |
 | --- | --- |
-| Windows x64 | App build and isolated Uptime 0.1.88 workflows checked; CSIMC/CSIMD migration and native sandbox checks are recorded in VALIDATION.md. |
-| Linux x86-64 | Single-file AppImage built on Ubuntu 24.04 with bundled desktop libraries; workspace tests and isolated minimal-system startup passed. Requires X11 or Wayland and Vulkan. AppImage startup was confirmed by the user in an Ubuntu VM. Native Linux game/SDK integration remains unverified. |
+| Windows x64 | [Uptime 0.2.1 and 0.2.2 native checks](RUNS_AND_COMPATIBILITY.md) cover CSIM 69 and 70, scenario creation, the catalog and custom sandboxes. Earlier checks are in VALIDATION.md. |
+| Linux x86-64 | v0.1.4 and v0.1.5 AppImages require glibc 2.43+, X11 or Wayland and Vulkan. Native Linux game/SDK integration remains unverified. |
 | macOS Apple Silicon (ARM64) | **EXPERIMENTAL** package target. macOS 14+, Metal GPU, ad-hoc signed and not notarized. Native GUI/game/SDK integration unverified; startup/rendering may fail. Manual updates only. |
 | macOS Intel (x64) | **EXPERIMENTAL** package target with the same requirements and limitations. Separate DMG containing NORYXUptimeTools.app, built on the existing Intel runner. |
 
 Use the native game and matching SDK tools for the same operating system as the app. A Windows Uptime installation does not supply the Linux runner/validator.
 
-The Linux binary is built against Ubuntu 24.04 system libraries. The AppImage includes the app and non-base X11/Wayland/keyboard libraries; it prefers existing system libraries and falls back to bundled copies without modifying system files. glibc and GPU drivers remain host-provided. Game files and SDK executables are not redistributed. Runtime library details and validation scope are recorded in VALIDATION.md.
+## Linux AppImage compatibility
+
+The official x86-64 AppImages for **v0.1.4 and v0.1.5 require glibc 2.43 or newer**. The previously documented 2.39 minimum came from earlier builds. Run `getconf GNU_LIBC_VERSION` to check the host. A missing `GLIBC_2.43` in `libm.so.6` prevents startup even when the file is executable.
+
+The AppImage prefers system desktop libraries and supplies fallback copies. The host supplies glibc (including libm) and GPU drivers. The package does not include game files or SDK executables.
+
+### Published package audit
+
+On 2026-12-13 both downloads matched the SHA-256 digests on GitHub. Static inspection of the extracted files with `readelf -W --version-info` and `readelf -W --dyn-syms` found six required imports from `libm.so.6` at `GLIBC_2.43` in each main executable — `acosf`, `acoshf`, `asinf`, `atan2f`, `coshf` and `sinhf`. The AppImage runtime has no dynamic interpreter. The 29 bundled libraries in each package require at most `GLIBC_2.38`. These checks establish a necessary minimum. They do not verify graphics or game integration.
+
+| Linux x86-64 download | SHA-256 |
+| --- | --- |
+| [v0.1.5](https://github.com/mKpwnz/noryx-uptime-tools/releases/download/v0.1.5/noryx-uptime-tools-v0.1.5-linux-x64.AppImage) | `5035d68171d8ade82eb2db33c7dc51ef9976a34ef958b6049b5973e555dc42a6` |
+| [v0.1.4](https://github.com/mKpwnz/noryx-uptime-tools/releases/download/v0.1.4/noryx-uptime-tools-v0.1.4-linux-x64.AppImage) | `18fa5ca1bf5853a1a8c244623c9fdfef7a011b39cfd67553b97775358235367f` |
+
+For v0.1.12, check the actual release candidate independently of the runner OS. Inspect the ELF **version needs** of the executable and bundled libraries, then run the packaged asset check and a desktop startup test on the oldest supported system. A successful build on a newer runner alone cannot confirm backwards compatibility.
 
 ## Platform layer
 
@@ -21,8 +36,8 @@ The raw developer ELF is not the public Linux download. Use noryx-uptime-tools-l
 
 Startup briefly supplies a host-first library search path to the process loader, then restores the caller environment as the first application step before GUI executors or SDK children exist. The loader retains its initialized search paths. Linux folder selection uses the app's own directory browser rather than depending on a portal backend; Windows retains the native chooser with explicit error handling.
 
-Mac desktop rendering requires an available Metal GPU in the interactive app session. Installing Xcode's Metal compiler alone does not provide a GPU. Separate ARM64 and Intel packaging jobs are available again for the requested experimental v0.1.5 packages. Native CLI/asset and signing checks remain separate from GUI/game compatibility. An Intel runner can cross-compile ARM64 but cannot validate that app by running it natively.
+Mac desktop rendering requires an available Metal GPU in the interactive app session. Installing Xcode's Metal compiler alone does not provide a GPU. Separate ARM64 and Intel packaging jobs are available again for the requested experimental v0.1.12 packages. Native CLI/asset and signing checks remain separate from GUI/game compatibility. An Intel runner can cross-compile ARM64 but cannot validate that app by running it natively.
 
-Release 0.1.5 main filenames include the version: noryx-uptime-tools-v0.1.5-windows-x64.exe, noryx-uptime-tools-v0.1.5-linux-x64.AppImage and the macos-arm64/macos-x64 DMGs with the same version prefix. Fixed Windows/Linux filenames remain byte-identical compatibility aliases for older updaters. Local dev paths remain fixed. Complete notices are a separate versioned release file opened through Settings/About/View licenses.
+Planned v0.1.12 filenames include noryx-uptime-tools-v0.1.12-windows-x64.exe, noryx-uptime-tools-v0.1.12-linux-x64.AppImage and the macos-arm64/macos-x64 DMGs with the same version prefix. Fixed Windows/Linux filenames remain byte-identical compatibility aliases for older updaters. Local dev paths remain fixed. Complete notices are a separate versioned release file opened through Settings/About/View licenses.
 
 macOS native runner lookup includes `Uptime.app/Contents/MacOS/bin/aarch64-apple-darwin/sim-runner` and the Intel `x86_64-apple-darwin` counterpart, starting from the Steam game installation directory. Selecting a bundle root also supports `Contents/MacOS/bin/<target>/sim-runner`; legacy `bin/<target>/sim-runner` and unqualified bundle runner layouts remain recognized. Only the matching target architecture is selected. Synthetic path tests cover both architectures and paths containing spaces without launching any game process; the reported user installation still requires native testing.

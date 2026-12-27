@@ -61,6 +61,11 @@ impl Manager {
                             .map(|op| op.title())
                             .unwrap_or("Working")
                             .to_owned(),
+                        Key::Folder
+                            if this.folder_picker.as_ref().is_some_and(|p| p.references) =>
+                        {
+                            "Choose Vanilla reference models".to_owned()
+                        }
                         Key::Folder => {
                             if this
                                 .folder_picker

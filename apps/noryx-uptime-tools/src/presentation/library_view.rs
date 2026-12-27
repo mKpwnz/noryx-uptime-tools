@@ -15,6 +15,7 @@ impl Manager {
         self.browse_library(layout::LibraryPage::Snapshots, cx);
         self.selected_save = None;
         self.pending_save = None;
+        self.inspection = None;
         self.legacy_source = None;
         self.loaded = None;
         self.installed.clear();

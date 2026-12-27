@@ -102,6 +102,7 @@ impl Manager {
                 .p_4()
                 .flex()
                 .gap_2()
+                .child(self.refresh_mod_button("settings-mod-refresh", cx))
                 .child(
                     ui.button("add-mod-root", "Add mod location", false, !self.is_busy())
                         .on_click(cx.listener(|this, _, window, cx| {

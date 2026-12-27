@@ -5,14 +5,17 @@ use gpui::{
     Entity, IntoElement, Modifiers, TestAppContext, VisualTestContext, WindowAppearance, point, px,
     size,
 };
-fn fixture(cx: &mut TestAppContext) -> (Entity<Manager>, &mut VisualTestContext) {
+pub(super) fn fixture(cx: &mut TestAppContext) -> (Entity<Manager>, &mut VisualTestContext) {
     let (view, cx) = cx.add_window_view(|window, cx| {
-        Manager::with_preferences(
+        let mut manager = Manager::with_preferences(
             window,
             cx,
             WindowAppearance::Dark,
             theme::Preferences::default(),
-        )
+        );
+        // The GPUI test window has no native caption or Windows handle.
+        manager.applied_caption = Some(manager.preferences.appearance.dark(window.appearance()));
+        manager
     });
     view.update(cx, |this, _| {
         this.selected_run = Some("synthetic-run".into());
@@ -24,7 +27,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Manager>, &mut VisualTestContext)
     draw(&view, cx);
     (view, cx)
 }
-fn draw(view: &Entity<Manager>, cx: &mut VisualTestContext) {
+pub(super) fn draw(view: &Entity<Manager>, cx: &mut VisualTestContext) {
     cx.draw(point(px(0.), px(0.)), size(px(1600.), px(900.)), |_, _| {
         view.clone().into_any_element()
     });
@@ -106,6 +109,7 @@ fn dependency_protection_updates_before_review_and_undo_stays_available(cx: &mut
             blocked: None,
             manifest: crate::packs::Manifest {
                 id: id.into(),
+                script: None,
                 version: "1.0.0".into(),
                 content: vec!["hardware".into()],
                 kind: vec!["content".into()],
@@ -394,6 +398,54 @@ fn service_pages_use_grouped_sidebar_keep_the_draft_and_scope_their_controls(
 }
 
 #[gpui::test]
+fn scroll_mod_list_dispatch(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollWheelEvent};
+    let (view, cx) = fixture(cx);
+    let root = tempfile::tempdir().unwrap();
+    view.update(cx, |this, _| {
+        this.editor.section = editor_ui::Section::Mods;
+        this.installed = (0..256)
+            .map(|i| crate::packs::Pack {
+                path: root.path().join(format!("pack-{i}")),
+                aliases: vec![],
+                blocked: None,
+                manifest: crate::packs::Manifest {
+                    id: format!("test.{i}"),
+                    script: None,
+                    version: "1.0.0".into(),
+                    content: vec!["hardware".into()],
+                    kind: vec!["content".into()],
+                    affects_gameplay: true,
+                    dependencies: Default::default(),
+                },
+            })
+            .collect();
+    });
+    draw(&view, cx);
+    draw(&view, cx);
+    let first = cx.debug_bounds("installed-card-test.0").unwrap();
+    let position = first.center();
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    let start = std::time::Instant::now();
+    for _ in 0..20 {
+        cx.simulate_event(ScrollWheelEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-64.))),
+            ..Default::default()
+        });
+        draw(&view, cx);
+    }
+    eprintln!(
+        "256 mods, 20 GPUI wheel and draw cycles: {:?}",
+        start.elapsed()
+    );
+    assert!(
+        cx.debug_bounds("installed-card-test.0")
+            .is_none_or(|b| b.top() < first.top())
+    );
+}
+
+#[gpui::test]
 fn installed_mod_cards_keep_an_exact_eight_pixel_gap(cx: &mut TestAppContext) {
     let (view, cx) = fixture(cx);
     view.update(cx, |this, _| {
@@ -405,6 +457,7 @@ fn installed_mod_cards_keep_an_exact_eight_pixel_gap(cx: &mut TestAppContext) {
                 blocked: None,
                 manifest: crate::packs::Manifest {
                     id: format!("test.{index}"),
+                    script: None,
                     version: "1.0.0".into(),
                     content: vec!["hardware".into()],
                     kind: vec!["content".into()],

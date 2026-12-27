@@ -160,6 +160,15 @@ impl Manager {
             .fields
             .iter()
             .filter_map(|id| {
+                if let Some(reason) = self.editor.beta.analysis.unavailable.get(id) {
+                    return Some(
+                        self.ui
+                            .island()
+                            .p_3()
+                            .flex_none()
+                            .child(self.ui.meta(format!("Read only · {reason}"))),
+                    );
+                }
                 let index = self
                     .editor
                     .beta

@@ -11,6 +11,8 @@ use std::{
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Manifest {
+    #[serde(default)]
+    pub script: Option<serde_json::Value>,
     pub id: String,
     pub version: String,
     #[serde(default)]
@@ -56,9 +58,13 @@ pub fn scan(directory: &Path) -> Result<Vec<Pack>> {
         if !entry.file_type()?.is_dir() || !path.join("manifest.json").is_file() {
             continue;
         }
-        let manifest: Manifest =
-            serde_json::from_slice(&bounded_read(&path.join("manifest.json"), 65536)?)
-                .with_context(|| format!("Invalid manifest: {}", path.display()))?;
+        // A broken unrelated package is not evidence for any saved lock.
+        // Missing required packs still fail SDK verification during review.
+        let Ok(manifest) = bounded_read(&path.join("manifest.json"), 65536)
+            .and_then(|bytes| Ok(serde_json::from_slice::<Manifest>(&bytes)?))
+        else {
+            continue;
+        };
         let blocked = hardware_only(&path, &manifest).err().map(|e| e.to_string());
         packs.push(Pack {
             path,
@@ -68,13 +74,6 @@ pub fn scan(directory: &Path) -> Result<Vec<Pack>> {
         });
     }
     packs.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
-    for pair in packs.windows(2) {
-        ensure!(
-            pair[0].manifest.id != pair[1].manifest.id,
-            "Duplicate package ID {}: resolve duplicate installs first",
-            pair[0].manifest.id
-        );
-    }
     Ok(packs)
 }
 
@@ -98,20 +97,7 @@ pub fn scan_roots_with_progress(
                 "Found mod: {} v{}",
                 pack.manifest.id, pack.manifest.version
             ));
-            if let Some(old) = result
-                .iter_mut()
-                .find(|p| p.manifest.id == pack.manifest.id)
-            {
-                ensure!(
-                    old.manifest == pack.manifest,
-                    "Conflicting local/Workshop copies of {}. Choose a single mods folder to resolve them",
-                    old.manifest.id
-                );
-                ensure!(old.aliases.len() < 8, "Too many duplicate installs");
-                if old.path != pack.path && !old.aliases.contains(&pack.path) {
-                    old.aliases.push(pack.path);
-                }
-            } else {
+            if !result.iter().any(|other| other.path == pack.path) {
                 result.push(pack);
             }
         }
@@ -119,6 +105,56 @@ pub fn scan_roots_with_progress(
     ensure!(result.len() <= 1024, "Too many installed packs");
     result.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
     Ok(result)
+}
+
+impl Pack {
+    #[cfg(test)]
+    pub fn origin(&self) -> String {
+        if let Some(id) = crate::avatars::workshop_id(self) {
+            format!("Workshop #{id}")
+        } else {
+            format!("Local · {}", self.path.display())
+        }
+    }
+}
+
+pub fn verify_lock(sdk: &Path, pack: &Pack, lock: &ActivePack) -> Result<()> {
+    ensure!(
+        pack.manifest.id == lock.id && pack.manifest.version == lock.version,
+        "Expected {} v{}",
+        lock.id,
+        lock.version
+    );
+    let validation = validate(sdk, pack)?;
+    ensure!(
+        validation.hash == lock.hash,
+        "The installed files differ from the saved hash for {} v{}",
+        lock.id,
+        lock.version
+    );
+    Ok(())
+}
+
+// Resolve only saved identities. Never use a newer semver match in place of
+// the bytes that the game recorded. Source breaks ties between identical copies.
+pub fn locked(packs: &[Pack], active: &[ActivePack], sdk: &Path) -> Vec<Pack> {
+    let mut result = Vec::new();
+    for lock in active {
+        let mut options = packs
+            .iter()
+            .filter(|p| p.manifest.id == lock.id && p.manifest.version == lock.version)
+            .collect::<Vec<_>>();
+        options.sort_by_key(|p| {
+            crate::avatars::workshop_id(p).unwrap_or_default() != lock.workshop_id
+        });
+        if let Some(p) = options
+            .into_iter()
+            .find(|p| verify_lock(sdk, p, lock).is_ok())
+        {
+            result.push(p.clone());
+        }
+    }
+    result
 }
 
 pub fn hardware_only(path: &Path, manifest: &Manifest) -> Result<()> {
@@ -280,7 +316,7 @@ pub fn active(pack: &Pack, validation: &Validation) -> Result<ActivePack> {
             .iter()
             .any(|c| c == "art" || c == "locale"),
         kinds: pack.manifest.kind.clone(),
-        workshop_id,
+        workshop_id: crate::avatars::workshop_id(pack).unwrap_or(workshop_id),
     })
 }
 
@@ -308,6 +344,7 @@ mod tests {
         let file = hardware.join("hosts.json");
         std::fs::write(&file, br#"{"hosts":[{"id":"host"}]}"#).unwrap();
         let mut manifest = Manifest {
+            script: None,
             id: "com.test.bundle".into(),
             version: "0.1.0".into(),
             kind: vec!["content".into()],

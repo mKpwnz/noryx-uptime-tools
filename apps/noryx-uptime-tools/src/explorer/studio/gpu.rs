@@ -315,7 +315,7 @@ impl Scene {
         for part in &mesh.parts {
             let start = indices.len() as u32;
             let offset = vertices.len() as u32;
-            let [r, g, b] = part.color.map(|x| ((x - 3.) / 264.).powf(1. / 0.45));
+            let [r, g, b] = part.color;
             for v in &part.vertices {
                 let [x, y, z] =
                     ((glam::Vec3::from_array(v.p) - bounds.center) / bounds.span).to_array();
@@ -329,9 +329,9 @@ impl Scene {
                     nz,
                     v.uv[0],
                     v.uv[1],
-                    r,
-                    g,
-                    b,
+                    r * v.tint[0],
+                    g * v.tint[1],
+                    b * v.tint[2],
                     part.material[0],
                     part.material[1],
                     0.,

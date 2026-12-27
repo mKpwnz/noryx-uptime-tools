@@ -38,7 +38,7 @@ pub fn run(game: &Path, work: &Path) -> Result<()> {
         .iter()
         .filter_map(|(key, _)| key.as_str())
         .collect();
-    let report = serde_json::json!({"synthetic_only":true,"game_version":session.hello.get("version"),"format":save::format_label(&saved.raw),"original_cash":display_amount(save::cash(&saved)?),"edited_cash":display_amount(save::cash(&loaded)?),"native_reload":"passed","fields":fields,"career_conversion":"not implemented or claimed"});
+    let report = serde_json::json!({"synthetic_only":true,"game_version":session.hello.get("engine_version"),"format":save::format_label(&saved.raw),"original_cash":display_amount(save::cash(&saved)?),"edited_cash":display_amount(save::cash(&loaded)?),"native_reload":"passed","fields":fields,"career_conversion":"not implemented or claimed"});
     fs::write(
         work.join("report.json"),
         serde_json::to_vec_pretty(&report)?,
@@ -302,7 +302,7 @@ pub fn beta(game: &Path, work: &Path) -> Result<()> {
                 .context("No alternative enum")?
                 .clone()
                 .into(),
-            FieldKind::Text => "NORYX synthetic test".into(),
+            FieldKind::Text => format!("NORYX test {}", edits.len() + 1).into(),
         };
         let value = field.parse(&field.input(&value))?;
         edits.push(save::editing::Edit {

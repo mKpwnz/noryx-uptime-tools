@@ -14,6 +14,9 @@ pub struct Discovery {
     pub game: Option<PathBuf>,
     pub sdk: Option<PathBuf>,
     pub mods: Vec<PathBuf>,
+    // Remember missing roots too, so installing the first mod only needs a refresh.
+    #[serde(skip)]
+    pub mod_candidates: Vec<PathBuf>,
     pub saves_dir: PathBuf,
     pub saves: Vec<SaveEntry>,
 }
@@ -82,6 +85,7 @@ fn from_libraries_with_progress(
         ..Discovery::default()
     };
     let local = appdata.join("Uptime/mods");
+    found.mod_candidates.push(local.clone());
     if local.is_dir() {
         found.mods.push(local);
     }
@@ -107,6 +111,7 @@ fn from_libraries_with_progress(
             continue;
         }
         let workshop = library.join("steamapps/workshop/content").join(APP_ID);
+        found.mod_candidates.push(workshop.clone());
         if workshop.is_dir() {
             found.mods.push(workshop);
         }

@@ -1,6 +1,9 @@
 //! Offscreen hardware rendering with a bounded software fallback.
 mod gpu;
+mod schematic;
+mod vanilla;
 use glam::{Mat3, Vec2, Vec3};
+pub use schematic::Chassis;
 use std::sync::{Mutex, OnceLock};
 mod glb;
 use anyhow::{Result, ensure};
@@ -27,6 +30,7 @@ struct Vertex {
     p: [f32; 3],
     n: [f32; 3],
     uv: [f32; 2],
+    tint: [f32; 3],
 }
 #[derive(Clone, Copy, PartialEq)]
 pub struct Camera {
@@ -119,6 +123,7 @@ struct Point {
     u: f32,
     v: f32,
     light: f32,
+    tint: [f32; 3],
 }
 struct Frame {
     pixels: RgbaImage,
@@ -222,7 +227,11 @@ impl Frame {
                     continue;
                 }
                 let light = (p.light + l * (q.light - p.light) + m * (r.light - p.light)) / z;
-                let mut rgb = color.map(|x| x * light);
+                let mut rgb: [f32; 3] = std::array::from_fn(|k| {
+                    let tint =
+                        (p.tint[k] + l * (q.tint[k] - p.tint[k]) + m * (r.tint[k] - p.tint[k])) / z;
+                    (color[k] * tint * light).max(0.).powf(1. / 2.2) * 225.
+                });
                 if let Some(t) = tex {
                     let u = ((p.u + l * (q.u - p.u) + m * (r.u - p.u)) / z).rem_euclid(1.);
                     let v = ((p.v + l * (q.v - p.v) + m * (r.v - p.v)) / z).rem_euclid(1.);
@@ -231,7 +240,7 @@ impl Frame {
                         continue;
                     }
                     for k in 0..3 {
-                        rgb[k] *= sample[k] / 238.;
+                        rgb[k] *= sample[k] / 255.;
                     }
                 }
                 let x = i as f32 / w as f32;
@@ -345,6 +354,7 @@ impl Mesh {
                 u: uv[0] * depth,
                 v: uv[1] * depth,
                 light: depth,
+                tint: [depth; 3],
             }
         };
         let points: Vec<Vec<_>> = self
@@ -355,6 +365,7 @@ impl Mesh {
                     .iter()
                     .map(|v| {
                         let mut p = project(v.p, v.uv);
+                        p.tint = v.tint.map(|c| c * p.z);
                         let [nx, ny, nz] = v.n;
                         let side = nx * cy - nz * sy;
                         let facing = nx * sy + nz * cy;
@@ -385,7 +396,7 @@ impl Mesh {
                 frame.triangle(
                     [pts[tri[0]], pts[tri[1]], pts[tri[2]]],
                     part.color,
-                    ny > 0.9 && (88.0..120.0).contains(&part.color[0]),
+                    ny > 0.9 && part.material[0] > 0.45,
                     part.texture.as_deref(),
                 )?;
             }

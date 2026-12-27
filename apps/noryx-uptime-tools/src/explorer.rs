@@ -8,6 +8,8 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+pub mod products;
+pub mod references;
 pub mod studio;
 #[cfg(test)]
 mod tests;
@@ -120,12 +122,14 @@ fn preview_product() -> Result<()> {
     Ok(())
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Catalog {
     pub packages: Vec<Package>,
     pub warnings: Vec<String>,
 }
+#[derive(Clone)]
 pub struct Package {
+    pub vanilla: bool,
     pub pack: Pack,
     pub workshop: Option<u64>,
     pub models: Vec<Model>,
@@ -139,10 +143,30 @@ pub struct Model {
     pub description: String,
     pub specs: Vec<(&'static str, String)>,
     pub path: Option<PathBuf>,
+    pub chassis: Option<studio::Chassis>,
+    product_preview: Option<references::Preview<'static>>,
     search: String,
 }
 impl Model {
+    pub fn preview(&self) -> Option<references::Preview<'_>> {
+        self.product_preview.or_else(|| {
+            self.chassis
+                .as_ref()?
+                .reference
+                .as_deref()
+                .map(references::Preview::Render)
+        })
+    }
+    pub fn disable_product_preview(&mut self) -> bool {
+        self.product_preview.take().is_some()
+    }
+    pub fn has_viewer(&self) -> bool {
+        self.path.is_some() || self.chassis.is_some() || self.product_preview.is_some()
+    }
     fn parse(row: &Value, category: &'static str, root: &Path) -> Result<Self> {
+        Self::from_row(row, category, Some(root))
+    }
+    fn from_row(row: &Value, category: &'static str, root: Option<&Path>) -> Result<Self> {
         let id = row["id"].as_str().context("Missing hardware ID")?;
         ensure!(
             !id.is_empty()
@@ -152,6 +176,16 @@ impl Model {
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
             "Invalid hardware ID"
         );
+        let category = if category == "Cable manager"
+            && (row["blank"] == true
+                || row["model"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("BP_Blank")))
+        {
+            "Blanking panel"
+        } else {
+            category
+        };
         let name: String = row["name"]
             .as_str()
             .unwrap_or(id)
@@ -220,10 +254,13 @@ impl Model {
                 specs.push(("Ports", ports.join("  ·  ")));
             }
         }
-        let path = ["render", "proxy"]
-            .into_iter()
-            .map(|suffix| root.join("art/models").join(format!("{id}_{suffix}.glb")))
-            .find(|path| path.is_file());
+        products::stats(row, &mut specs);
+        let path = root.and_then(|root| {
+            ["render", "proxy"]
+                .into_iter()
+                .map(|suffix| root.join("art/models").join(format!("{id}_{suffix}.glb")))
+                .find(|path| path.is_file())
+        });
         let search = format!("{id} {name} {category} {description} {specs:?}").to_lowercase();
         Ok(Self {
             id: id.to_owned(),
@@ -232,6 +269,8 @@ impl Model {
             description,
             specs,
             path,
+            chassis: None,
+            product_preview: None,
             search,
         })
     }
@@ -240,7 +279,7 @@ impl Model {
     }
 }
 impl Package {
-    pub(crate) fn read(path: PathBuf, remaining: &mut usize) -> Result<Self> {
+    fn source(path: PathBuf) -> Result<Self> {
         let manifest: Manifest =
             serde_json::from_slice(&bounded_read(&path.join("manifest.json"), 65536)?)?;
         ensure!(
@@ -254,13 +293,21 @@ impl Package {
             blocked: None,
         };
         let workshop = avatars::workshop_id(&pack);
-        let mut package = Self {
+        Ok(Self {
+            vanilla: false,
             pack,
             workshop,
             models: vec![],
             warnings: vec![],
-        };
-        for (key, category) in [("hosts", "Server"), ("switches", "Switch")] {
+        })
+    }
+    pub(crate) fn read(path: PathBuf, remaining: &mut usize) -> Result<Self> {
+        let mut package = Self::source(path)?;
+        for (key, category) in [
+            ("hosts", "Server"),
+            ("switches", "Switch"),
+            ("cable_managers", "Cable manager"),
+        ] {
             let file = package
                 .pack
                 .path
@@ -273,6 +320,7 @@ impl Package {
                 package.warnings.push(format!("{key}.json · {error}"));
             }
         }
+        package.models.sort_by_key(|m| m.category);
         Ok(package)
     }
     fn hardware(
@@ -300,7 +348,14 @@ impl Package {
     }
 }
 impl Catalog {
+    #[cfg(any(test, feature = "dev-build"))]
     pub fn scan(roots: &[PathBuf]) -> Self {
+        Self::scan_inner(roots, false)
+    }
+    pub fn sources(roots: &[PathBuf]) -> Self {
+        Self::scan_inner(roots, true)
+    }
+    fn scan_inner(roots: &[PathBuf], lazy: bool) -> Self {
         let mut result = Self::default();
         let mut remaining = 4096;
         let mut scanned = std::collections::BTreeSet::new();
@@ -339,7 +394,12 @@ impl Catalog {
                 {
                     continue;
                 }
-                match Package::read(entry.path(), &mut remaining) {
+                let entry_data = if lazy {
+                    Package::source(entry.path())
+                } else {
+                    Package::read(entry.path(), &mut remaining)
+                };
+                match entry_data {
                     Ok(p) => result.packages.push(p),
                     Err(e) => result
                         .warnings

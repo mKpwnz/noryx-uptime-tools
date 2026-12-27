@@ -76,6 +76,7 @@ mod tests {
             aliases: vec![],
             blocked: None,
             manifest: Manifest {
+                script: None,
                 id: id.into(),
                 version: "1.0.0".into(),
                 content: vec!["hardware".into()],
