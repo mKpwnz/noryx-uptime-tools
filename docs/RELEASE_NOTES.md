@@ -29,4 +29,4 @@ Startup or rendering may fail.
 - [macOS Intel x64 — EXPERIMENTAL](https://github.com/mKpwnz/noryx-uptime-tools/releases/download/v0.1.12/noryx-uptime-tools-v0.1.12-macos-x64.dmg)
 - [Complete open-source license texts](https://github.com/mKpwnz/noryx-uptime-tools/releases/download/v0.1.12/noryx-uptime-tools-v0.1.12-licenses.txt)
 
-Linux needs Vulkan and X11/Wayland. The v0.1.4 and v0.1.5 AppImages require glibc 2.43 or newer. The v0.1.12 Linux minimum still needs verification. Enable **Executable as Program** once after downloading the AppImage. Native Linux game integration remains unverified.
+Linux needs Vulkan and X11/Wayland. The v0.1.12 AppImage requires glibc 2.43 or newer. Check with `getconf GNU_LIBC_VERSION`. Enable **Executable as Program** once after downloading the AppImage. Native Linux game integration remains unverified.
