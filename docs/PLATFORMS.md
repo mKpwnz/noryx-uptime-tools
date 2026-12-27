@@ -3,7 +3,7 @@
 | Platform | Current development status |
 | --- | --- |
 | Windows x64 | [Uptime 0.2.1 and 0.2.2 native checks](RUNS_AND_COMPATIBILITY.md) cover CSIM 69 and 70, scenario creation, the catalog and custom sandboxes. Earlier checks are in VALIDATION.md. |
-| Linux x86-64 | v0.1.4 and v0.1.5 AppImages require glibc 2.43+, X11 or Wayland and Vulkan. Native Linux game/SDK integration remains unverified. |
+| Linux x86-64 | v0.1.4, v0.1.5 and v0.1.12 AppImages require glibc 2.43+, X11 or Wayland and Vulkan. Native Linux game/SDK integration remains unverified. |
 | macOS Apple Silicon (ARM64) | **EXPERIMENTAL** package target. macOS 14+, Metal GPU, ad-hoc signed and not notarized. Native GUI/game/SDK integration unverified; startup/rendering may fail. Manual updates only. |
 | macOS Intel (x64) | **EXPERIMENTAL** package target with the same requirements and limitations. Separate DMG containing NORYXUptimeTools.app, built on the existing Intel runner. |
 
@@ -11,7 +11,7 @@ Use the native game and matching SDK tools for the same operating system as the 
 
 ## Linux AppImage compatibility
 
-The official x86-64 AppImages for **v0.1.4 and v0.1.5 require glibc 2.43 or newer**. The previously documented 2.39 minimum came from earlier builds. Run `getconf GNU_LIBC_VERSION` to check the host. A missing `GLIBC_2.43` in `libm.so.6` prevents startup even when the file is executable.
+The official x86-64 AppImages for **v0.1.4, v0.1.5 and v0.1.12 require glibc 2.43 or newer**. The previously documented 2.39 minimum came from earlier builds. Run `getconf GNU_LIBC_VERSION` to check the host. A missing `GLIBC_2.43` in `libm.so.6` prevents startup even when the file is executable.
 
 The AppImage prefers system desktop libraries and supplies fallback copies. The host supplies glibc (including libm) and GPU drivers. The package does not include game files or SDK executables.
 
@@ -24,7 +24,7 @@ On 2026-12-13 both downloads matched the SHA-256 digests on GitHub. Static inspe
 | [v0.1.5](https://github.com/mKpwnz/noryx-uptime-tools/releases/download/v0.1.5/noryx-uptime-tools-v0.1.5-linux-x64.AppImage) | `5035d68171d8ade82eb2db33c7dc51ef9976a34ef958b6049b5973e555dc42a6` |
 | [v0.1.4](https://github.com/mKpwnz/noryx-uptime-tools/releases/download/v0.1.4/noryx-uptime-tools-v0.1.4-linux-x64.AppImage) | `18fa5ca1bf5853a1a8c244623c9fdfef7a011b39cfd67553b97775358235367f` |
 
-For v0.1.12, check the actual release candidate independently of the runner OS. Inspect the ELF **version needs** of the executable and bundled libraries, then run the packaged asset check and a desktop startup test on the oldest supported system. A successful build on a newer runner alone cannot confirm backwards compatibility.
+The v0.1.12 Linux candidate from [run 52127703610](https://github.com/mKpwnz/noryx-uptime-tools/actions/runs/52127703610) matched its GitHub SHA-256 digest. The same six functions require `GLIBC_2.43`. None of the 29 bundled libraries require more than `GLIBC_2.38`. Recheck every final AppImage independently of the runner OS. Desktop startup on the oldest supported system remains unverified.
 
 ## Platform layer
 
