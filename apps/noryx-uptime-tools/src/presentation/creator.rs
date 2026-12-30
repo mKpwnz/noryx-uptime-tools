@@ -96,9 +96,20 @@ impl Manager {
                 this.operation = None;
                 match result {
                     Ok(options) => {
-                        if let Some(site) = options.sites.first() {
+                        if let Some(site) = options
+                            .sites
+                            .iter()
+                            .find(|site| site.id == this.creator.site)
+                            .or_else(|| options.sites.first())
+                        {
                             this.creator.site = site.id.clone();
-                            this.creator.edd = site.default_edd.clone();
+                            if !options.edds.iter().any(|e| {
+                                e.name == this.creator.edd
+                                    && e.chassis_depth_m <= site.rack_depth_m + 0.00001
+                                    && e.rack_units <= site.rack_capacity_u
+                            }) {
+                                this.creator.edd = site.default_edd.clone();
+                            }
                         }
                         this.status = format!(
                             "Read {} maps and {} EDD profiles from Uptime {}",

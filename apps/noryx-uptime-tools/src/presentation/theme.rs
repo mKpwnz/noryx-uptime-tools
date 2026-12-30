@@ -24,11 +24,28 @@ impl Mode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum RackView {
+    Layout,
+    #[default]
+    Live,
+    Scene,
+}
+impl RackView {
+    pub const OPTIONS: [(&'static str, Self); 3] = [
+        ("Layout", Self::Layout),
+        ("Live 3D", Self::Live),
+        ("3D only", Self::Scene),
+    ];
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Preferences {
     pub appearance: Mode,
     pub avatars: bool,
+    pub rack_view: RackView,
 }
 
 impl Default for Preferences {
@@ -36,6 +53,7 @@ impl Default for Preferences {
         Self {
             appearance: Mode::System,
             avatars: true,
+            rack_view: RackView::default(),
         }
     }
 }
@@ -159,6 +177,20 @@ mod tests {
                 .unwrap();
         assert_eq!(preferences.appearance, Mode::Dark);
         assert!(!preferences.avatars);
+        assert_eq!(preferences.rack_view, super::RackView::Live);
+        for (_, view) in super::RackView::OPTIONS {
+            let settings = Preferences {
+                rack_view: view,
+                ..preferences.clone()
+            };
+            let saved = serde_json::to_string(&settings).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Preferences>(&saved)
+                    .unwrap()
+                    .rack_view,
+                view
+            );
+        }
         assert!(
             !serde_json::to_string(&preferences)
                 .unwrap()

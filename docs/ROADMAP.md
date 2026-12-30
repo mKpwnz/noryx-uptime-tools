@@ -1,5 +1,8 @@
 # NORYX | Uptime Tools roadmap
 
+## Rack Studio backlog
+- [ ] Interactive 3D designer. Place, move and remove hardware in the 3D rack with the same slot targeting, collision checks, fixed presets and undo as the front layout. Keep both views synchronized.
+
 ## v0.1.12 release checklist
 - [x] Support standalone Lua mods in New run. Check both Auto LACP sources and verify a local synthetic world on reload.
 - [x] Choose a scenario by pack and source, then review required and optional mods in the shared selector.

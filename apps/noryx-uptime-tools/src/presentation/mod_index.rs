@@ -170,6 +170,7 @@ impl Manager {
             .clone()
             .zip(self.loaded.as_ref().map(|s| s.source_hash.clone()));
         let sender = self.begin_activity(loading::Operation::RefreshMods, cx);
+        let minimum = cx.background_executor().timer(loading::MINIMUM_DISPLAY);
         self.plan = None;
         let id = self.activity_id;
         let task = cx.background_spawn(async move {
@@ -195,7 +196,7 @@ impl Manager {
             Ok::<_, anyhow::Error>((index, editor))
         });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let result = loading::present_activity(task, minimum).await;
             let _ = this.update(cx, |this, cx| {
                 if this.activity_id != id {
                     return;
@@ -220,6 +221,7 @@ impl Manager {
                         this.error = false;
                         match this.page {
                             Page::Explorer => this.scan_explorer(cx),
+                            Page::Rack => this.open_racks(cx),
                             Page::Scenarios => this.load_scenarios(cx),
                             _ => {}
                         }

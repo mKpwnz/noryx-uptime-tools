@@ -271,6 +271,7 @@ impl<'a> Document<'a> {
             }
             vertices -= points.len();
             mesh.parts.push(Part {
+                slots: vec![0],
                 vertices: points,
                 ids,
                 color,
@@ -335,6 +336,7 @@ pub(super) fn load(path: &Path) -> Result<Mesh> {
                 p.iter().all(|v| v.is_finite()).then_some(Marker {
                     p,
                     power: matches!(m["kind"].as_str(), Some("psu" | "power")),
+                    psu: m["kind"] == "psu",
                 })
             })
             .collect()

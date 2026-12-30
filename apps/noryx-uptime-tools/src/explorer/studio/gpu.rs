@@ -291,7 +291,7 @@ pub(super) struct Scene {
     uniform: w::Buffer,
     vertices: w::Buffer,
     indices: w::Buffer,
-    draws: Vec<(Range<u32>, w::BindGroup)>,
+    draws: Vec<(Range<u32>, w::BindGroup, Vec<u8>)>,
     markers: Range<u32>,
     target: Option<Target>,
 }
@@ -335,7 +335,7 @@ impl Scene {
                     part.material[0],
                     part.material[1],
                     0.,
-                    0.,
+                    super::rack::UNIT / bounds.span,
                     0.,
                 ]);
             }
@@ -347,14 +347,14 @@ impl Scene {
                     .or_insert_with(|| device.texture(t, &uniform))
                     .clone(),
             };
-            draws.push((start..indices.len() as u32, group));
+            draws.push((start..indices.len() as u32, group, part.slots.clone()));
         }
         let start = indices.len() as u32;
         for [x, y] in [[-1., -1.], [3., -1.], [-1., 3.]] {
             indices.push(vertices.len() as u32);
             vertices.push([x, y, 0., 0., 0., 1., 0., 0., 0., 0., 0., 0., 0., 1., 0., 0.]);
         }
-        draws.push((start..indices.len() as u32, base));
+        draws.push((start..indices.len() as u32, base, vec![0]));
         let start = indices.len() as u32;
         for marker in &mesh.markers {
             let [x, y, z] =
@@ -456,9 +456,12 @@ impl Scene {
             pass.set_pipeline(&device.pipeline);
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.set_index_buffer(self.indices.slice(..), w::IndexFormat::Uint32);
-            for (range, group) in &self.draws {
+            for (range, group, slots) in &self.draws {
                 pass.set_bind_group(0, group, &[]);
-                pass.draw_indexed(range.clone(), 0, 0..1);
+                for &slot in slots {
+                    let first = u32::from(slot);
+                    pass.draw_indexed(range.clone(), 0, first..first + 1);
+                }
             }
             if cam.markers {
                 pass.draw_indexed(self.markers.clone(), 0, 0..1);

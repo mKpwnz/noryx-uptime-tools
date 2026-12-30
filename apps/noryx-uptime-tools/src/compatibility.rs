@@ -56,6 +56,36 @@ fn customer_ids(root: &rmpv::Value) -> Result<std::collections::BTreeSet<u64>> {
     Ok(ids)
 }
 
+pub(crate) fn check_legacy(bytes: &[u8]) -> Result<()> {
+    check_unmodded(&legacy_root(bytes)?)
+}
+fn check_unmodded(old: &rmpv::Value) -> Result<()> {
+    if let Some((_, registry)) = old
+        .as_map()
+        .context("Legacy root is not a map")?
+        .iter()
+        .find(|(key, _)| key.as_str() == Some("mods"))
+    {
+        ensure!(
+            save::field(registry, "active")?
+                .as_array()
+                .is_some_and(Vec::is_empty),
+            "Convert this modded save in Uptime so its pack selection is preserved"
+        );
+        ensure!(
+            save::field(registry, "gameplay_modded_ever")?.as_bool() == Some(false),
+            "Convert this modded legacy save in Uptime"
+        );
+    }
+    ensure!(
+        !save::field(old, "scenario_id")?
+            .as_str()
+            .context("Invalid legacy scenario")?
+            .contains(':'),
+        "Convert custom scenarios in Uptime with their selected packs"
+    );
+    Ok(())
+}
 /// Only an owned copy enters the runner; the supplied source is never loaded.
 pub fn prepare_copy(
     game: &Path,
@@ -84,30 +114,7 @@ pub fn prepare_copy(
     file.write_all(&original)?;
     file.sync_all()?;
     drop(file);
-    if let Some((_, registry)) = old
-        .as_map()
-        .context("Legacy root is not a map")?
-        .iter()
-        .find(|(key, _)| key.as_str() == Some("mods"))
-    {
-        ensure!(
-            save::field(registry, "active")?
-                .as_array()
-                .is_some_and(Vec::is_empty),
-            "Convert this modded save in Uptime so its pack selection is preserved"
-        );
-        ensure!(
-            save::field(registry, "gameplay_modded_ever")?.as_bool() == Some(false),
-            "Convert this modded legacy save in Uptime"
-        );
-    }
-    ensure!(
-        !save::field(&old, "scenario_id")?
-            .as_str()
-            .context("Invalid legacy scenario")?
-            .contains(':'),
-        "Convert custom scenarios in Uptime with their selected packs"
-    );
+    check_unmodded(&old)?;
     crate::progress::phase(
         progress,
         "load",
@@ -229,6 +236,17 @@ pub fn create_copy(
         "Copying the old snapshot to an isolated workspace",
     );
     prepare_copy(game, source, work, progress)?;
+    publish_copy(source, work, title, original, metadata, progress)
+}
+
+pub(crate) fn publish_copy(
+    source: &Path,
+    work: &Path,
+    title: String,
+    original: Vec<u8>,
+    metadata: Option<Vec<u8>>,
+    progress: crate::progress::Reporter<'_>,
+) -> Result<PathBuf> {
     let converted = save::read(&work.join("converted.save"))?;
     ensure!(
         save::bounded_read(source, save::MAX_SAVE)? == original

@@ -129,6 +129,12 @@ pub(super) fn product(family: &str, row: &Value) -> Option<Preview<'static>> {
                 _ => return None,
             })
         }
+        "patch_panels" if height == Some(1) && row["model_file"] == "mpo_tray_1u6" => {
+            Render("mpo_tray_1u6")
+        }
+        "patch_panels" if height == Some(1) && row["model_file"] == "mpo_plate_tray_1u6" => {
+            Render("mpo_plate_tray_1u6")
+        }
         "patch_panels" => Render(match (row["model_file"].as_str()?, ports?, height?) {
             ("pp_rj45_24_1u", 24, 1) => "pp_rj45_24_1u",
             ("pp_rj45_48_2u", 48, 2) => "pp_rj45_48_2u",

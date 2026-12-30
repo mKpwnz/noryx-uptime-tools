@@ -91,6 +91,9 @@ impl Manager {
         if self.is_busy() {
             return;
         }
+        if !self.allow_rack_update(cx) {
+            return;
+        }
         self.updater.last_error = None;
         let sender = self.begin_activity(loading::Operation::Update, cx);
         let task = cx.background_spawn(async move {
@@ -180,7 +183,7 @@ impl Manager {
     }
     pub(super) fn header_update(&self, window: &Window, cx: &Context<Self>) -> Option<Control> {
         self.updater.available.as_ref()?;
-        let compact = layout::compact_navigation(window);
+        let compact = window.viewport_size().width < px(1780.);
         Some(
             self.ui
                 .navigation_action(

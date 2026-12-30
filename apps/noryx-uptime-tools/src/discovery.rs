@@ -180,9 +180,27 @@ pub fn detect_with_progress(progress: crate::progress::Reporter<'_>) -> Discover
     from_libraries_with_progress(&roots, &appdata, progress)
 }
 
+fn beta_root(path: &Path) -> Option<&Path> {
+    path.ancestors()
+        .skip(1)
+        .take(4)
+        .find(|p| p.ends_with("branches/beta"))
+}
+impl SaveEntry {
+    pub fn run_key(&self) -> String {
+        if beta_root(&self.path).is_some() {
+            format!("beta:{}", self.thread_id)
+        } else if self.thread_id.starts_with("beta:") || self.thread_id.starts_with("stable:") {
+            format!("stable:{}", self.thread_id)
+        } else {
+            self.thread_id.clone()
+        }
+    }
+}
 pub fn list_saves(directory: &Path) -> Result<Vec<SaveEntry>> {
     regular_path(directory)?;
     let threads = read_json(&directory.join("threads.json"));
+    let mut beta_threads = None;
     let mut queue = vec![(directory.to_owned(), 0)];
     let mut result = Vec::new();
     for cursor in 0..128 {
@@ -218,7 +236,12 @@ pub fn list_saves(directory: &Path) -> Result<Vec<SaveEntry>> {
                     relative.display(),
                     metadata.len() as f64 / 1024.0
                 );
-                result.push(describe(path, label, modified_secs, &threads));
+                let index: &serde_json::Value = if let Some(root) = beta_root(&path) {
+                    beta_threads.get_or_insert_with(|| read_json(&root.join("threads.json")))
+                } else {
+                    &threads
+                };
+                result.push(describe(path, label, modified_secs, index));
             }
         }
     }
@@ -288,6 +311,11 @@ pub fn describe(
             scenario.clone()
         }
     });
+    let thread_name = if beta_root(&path).is_some() {
+        format!("[BETA] {thread_name}")
+    } else {
+        thread_name
+    };
     SaveEntry {
         path,
         label,
@@ -312,14 +340,54 @@ pub fn external_save(path: PathBuf) -> SaveEntry {
         .and_then(|m| m.modified().ok())
         .and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
-    let threads = path
-        .ancestors()
-        .skip(1)
-        .take(5)
-        .map(|p| read_json(&p.join("threads.json")))
-        .find(|j| j["threads"].is_object())
-        .unwrap_or_default();
+    let threads = if let Some(root) = beta_root(&path) {
+        read_json(&root.join("threads.json"))
+    } else {
+        path.ancestors()
+            .skip(1)
+            .take(5)
+            .map(|p| read_json(&p.join("threads.json")))
+            .find(|j| j["threads"].is_object())
+            .unwrap_or_default()
+    };
     describe(path, "External save".into(), modified_secs, &threads)
+}
+
+#[test]
+fn separate_beta_library() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let beta = temp.path().join("branches/beta");
+    std::fs::create_dir_all(&beta)?;
+    for (root, name) in [(temp.path(), "Standard"), (beta.as_path(), "Other")] {
+        std::fs::write(
+            root.join("threads.json"),
+            serde_json::json!({"threads":{"same":{"name":name}}}).to_string(),
+        )?;
+        std::fs::write(root.join("test.save"), [])?;
+        std::fs::write(root.join("test.meta.json"), r#"{"thread_id":"same"}"#)?;
+    }
+    let entries = list_saves(temp.path())?;
+    let groups = crate::library::groups(&entries);
+    assert_eq!(groups.len(), 2);
+    assert!(
+        groups
+            .iter()
+            .any(|g| g.name == "Standard" && g.id == "same" && g.count == 1)
+    );
+    let entry = external_save(beta.join("test.save"));
+    assert_eq!(entry.thread_id, "same");
+    assert_eq!(entry.thread_name, "[BETA] Other");
+    assert!(
+        groups
+            .iter()
+            .any(|g| g.name == entry.thread_name && g.id == entry.run_key() && g.count == 1)
+    );
+    std::fs::write(beta.join("threads.json"), "{}")?;
+    assert_eq!(
+        external_save(beta.join("test.save")).thread_name,
+        "[BETA] Unknown scenario"
+    );
+    Ok(())
 }
 
 #[cfg(test)]

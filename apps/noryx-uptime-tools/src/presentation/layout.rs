@@ -3,12 +3,16 @@ use super::*;
 pub(super) const SIDEBAR_WIDTH: f32 = noryx_ui::SIDEBAR_WIDTH;
 pub(super) const LIBRARY_HEADER_WIDTH: f32 = SIDEBAR_WIDTH + 8.;
 
-/// Reserve extra label space for developer-only tools as well as an update.
-/// Both navigation and the update action must switch density together.
-pub(super) fn compact_navigation(window: &Window) -> bool {
-    let visible_tabs = Page::tabs().iter().filter(|page| page.visible()).count();
-    let additional_tabs = visible_tabs.saturating_sub(3);
-    window.viewport_size().width < px(1120. + additional_tabs as f32 * 160.)
+// Keep full tool names when there is room. The optional update action
+// uses its shorter label first, before all navigation becomes icon-only.
+pub(super) fn compact_navigation(window: &Window, update: bool) -> bool {
+    let extra = Page::tabs()
+        .iter()
+        .filter(|page| page.visible())
+        .count()
+        .saturating_sub(6);
+    let reserved = if update { 112. } else { 0. };
+    window.viewport_size().width < px(1320. + extra as f32 * 120. + reserved)
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -152,6 +156,47 @@ mod tests {
         );
     }
     use gpui::{point, px};
+    #[cfg(windows)]
+    #[gpui::test]
+    fn tools_startup_labels_fit_with_and_without_update(cx: &mut gpui::TestAppContext) {
+        use gpui::{IntoElement, size};
+        let (view, cx) = crate::presentation::editor_regression::fixture(cx);
+        for update in [false, true] {
+            if update {
+                let name = "noryx-uptime-tools-v0.1.4-windows-x64.exe";
+                let release = crate::update::parse_release(&serde_json::json!({
+                    "tag_name":"v0.1.4", "draft":false,"prerelease":false,
+                    "assets":[{"name":name,"state":"uploaded","size":1024,
+                    "browser_download_url":format!("https://github.com/mKpwnz/noryx-uptime-tools/releases/download/v0.1.4/{name}"),
+                    "digest":format!("sha256:{}","0".repeat(64))}]
+                }),"0.1.3").unwrap().unwrap();
+                view.update(cx, |v, _| v.updater.available = Some(release));
+            }
+            for width in [1120., 1320., 1440., 1552., 1600., 1660., 1728., 1800.] {
+                let bounds = size(px(width), px(900.));
+                cx.simulate_resize(bounds);
+                cx.draw(point(px(0.), px(0.)), bounds, |_, _| {
+                    view.clone().into_any_element()
+                });
+                if width >= 1600. || (!update && width >= 1440.) {
+                    assert!(cx.debug_bounds("menu-mods").unwrap().size.width > px(95.));
+                }
+                let last = if update {
+                    "menu-updates"
+                } else {
+                    "menu-settings"
+                };
+                let source = cx.debug_bounds("source-update").unwrap();
+                let caption = cx.debug_bounds("tools-window-controls").unwrap();
+                assert!(
+                    cx.debug_bounds(last).unwrap().right() <= source.left()
+                        && source.right() <= caption.left()
+                        && caption.right() <= px(width),
+                    "width={width}, update={update}, caption={caption:?}"
+                );
+            }
+        }
+    }
     #[test]
     fn complete_header_drags_except_caption_buttons_and_content() {
         for (x, y) in [

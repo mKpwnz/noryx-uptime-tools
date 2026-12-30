@@ -39,6 +39,7 @@ enum Page {
     Sandbox,
     Scenarios,
     Explorer,
+    Rack,
     Settings,
     Diagnostics,
     Updates,
@@ -53,6 +54,7 @@ impl Page {
                     | Self::Sandbox
                     | Self::Scenarios
                     | Self::Explorer
+                    | Self::Rack
                     | Self::Settings
                     | Self::Updates
             )
@@ -61,6 +63,7 @@ impl Page {
 
 struct Manager {
     discovery: Discovery,
+    sources_open: bool,
     mod_index: std::sync::Arc<mod_index::CatalogIndex>,
     selected_save: Option<PathBuf>,
     pending_save: Option<PathBuf>,
@@ -103,9 +106,11 @@ struct Manager {
     applied_caption: Option<bool>,
     library_page: layout::LibraryPage,
     library_transition: u64,
+    planner: planner::Planner,
     explorer: explorer::Explorer,
     library_search: Entity<input::TextInput>,
     library_query: String,
+    library_beta: Option<bool>,
     mod_status_pending: BTreeSet<PathBuf>,
     mod_status_generation: u64,
     scrolls: [scrollbars::ScrollState; 18],
@@ -141,6 +146,16 @@ fn pretty_id(id: &str) -> String {
         "com.noryx.hardware.network" => Some("NORYX Networking"),
         "com.noryx.gaming" => Some("NORYX Game Hosting"),
         "com.noryx.ai" => Some("NORYX AI"),
+        "com.noryx.hardware.hyperscale" => Some("NORYX Hyperscale"),
+        "com.noryx.hardware.modular" => Some("NORYX Modular"),
+        "com.noryx.hardware.proline" => Some("NORYX ProLine"),
+        "com.noryx.hardware.powercore" => Some("NORYX PowerCore"),
+        "com.noryx.hardware.internet-age" => Some("NORYX Internet Age"),
+        "com.noryx.hardware.bare-metal" => Some("NORYX Bare Metal"),
+        "com.noryx.rack.utilities" => Some("NORYX Rack Utilities"),
+        "com.noryx.opencase" => Some("NORYX Open Case"),
+        "com.noryx.ion" => Some("NORYX ION"),
+        "com.noryx.fun" => Some("NORYX Fun"),
         "com.noryx.scenarios" => Some("NORYX Scenario Pack"),
         "com.noryx.operations" => Some("NORYX Operations"),
         _ => None,
@@ -173,7 +188,10 @@ fn save_name(entry: &SaveEntry) -> String {
 
 impl Manager {
     fn is_busy(&self) -> bool {
-        self.operation.is_some() || self.folder_picker.is_some()
+        self.operation.is_some()
+            || self.folder_picker.is_some()
+            || self.planner.placing()
+            || self.planner.confirming()
     }
 
     fn new(window: &mut Window, cx: &mut Context<Self>, appearance: WindowAppearance) -> Self {
@@ -214,9 +232,10 @@ impl Manager {
             }
         })
         .detach();
-        let select = select::State::new(preferences.appearance, window, cx);
+        let select = select::State::new(preferences.appearance, preferences.rack_view, window, cx);
         Self {
             discovery: Discovery::default(),
+            sources_open: false,
             mod_index: Default::default(),
             selected_save: None,
             pending_save: None,
@@ -260,8 +279,10 @@ impl Manager {
             library_page: layout::LibraryPage::Savegames,
             library_transition: 0,
             explorer: explorer::Explorer::new(cx),
+            planner: planner::Planner::new(cx),
             library_search,
             library_query: String::new(),
+            library_beta: None,
             mod_status_pending: BTreeSet::new(),
             mod_status_generation: 0,
             scrolls: std::array::from_fn(|_| scrollbars::ScrollState::new()),
@@ -337,7 +358,7 @@ impl Manager {
             .saves
             .iter()
             .find(|e| e.path == path)
-            .map(|e| e.thread_id.clone());
+            .map(|e| e.run_key());
         self.selected_save = None;
         self.inspection = None;
         self.pending_save = Some(path.clone());
@@ -680,7 +701,9 @@ mod mod_index;
 mod navigation;
 mod notices;
 mod numeric;
+mod planner;
 mod runs;
+mod sources;
 mod status_bar;
 use noryx_ui::input;
 mod layout;
@@ -747,14 +770,17 @@ impl Render for Manager {
                 }),
             )
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
-                if matches!(this.page, Page::Explorer | Page::Scenarios)
+                if this.planner.owner.is_some() {
+                    return;
+                }
+                if matches!(this.page, Page::Explorer | Page::Rack | Page::Scenarios)
                     || (this.page == Page::ModManager
                         && this.loaded.is_some()
                         && this.editor.section == editor_ui::Section::Mods)
                 {
                     this.refresh_mods(cx)
                 } else {
-                    this.refresh(cx)
+                    this.refresh_savegames(cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &Preview, _, cx| {
@@ -785,8 +811,9 @@ impl Render for Manager {
                     .child(motion::crossfade(
                         self.previous_page
                             .filter(|_| motion::active(self.page_started))
-                            .map(|page| self.workspace_page(page, cx).into_any_element()),
-                        self.workspace_page(self.page, cx).into_any_element(),
+                            .map(|page| self.workspace_page(page, window, cx).into_any_element()),
+                        self.workspace_page(self.page, window, cx)
+                            .into_any_element(),
                         self.page_started,
                         ui.rgb(SIDEBAR),
                         true,
@@ -798,7 +825,8 @@ impl Render for Manager {
                     .as_ref()
                     .map(noryx_ui::catalog::notifications::layer),
             )
-            .children(dialog_layer);
+            .children(dialog_layer)
+            .children(self.rack_confirmation(cx));
         noryx_ui::shell::surface(surface, window)
     }
 }
@@ -882,7 +910,7 @@ fn run_internal(audit_folder: Option<PathBuf>, release_assets: Option<PathBuf>) 
             })
             .detach();
             let display = cx.primary_display();
-            let preferred = size(px(1600.), px(900.));
+            let preferred = size(px(1800.), px(1000.));
             let bounds = display
                 .as_ref()
                 .and_then(|display| {
@@ -946,6 +974,11 @@ fn run_internal(audit_folder: Option<PathBuf>, release_assets: Option<PathBuf>) 
                         .detach();
                         view.focus.focus(window);
                         view
+                    });
+                    let weak = manager.downgrade();
+                    window.on_window_should_close(cx, move |_, cx| {
+                        weak.update(cx, |this, cx| this.allow_rack_close(cx))
+                            .unwrap_or(true)
                     });
                     *manager_out.borrow_mut() = Some(manager.clone());
                     cx.new(|cx| noryx_ui::catalog::Root::new(manager, window, cx))

@@ -8,6 +8,10 @@ pub(super) enum Operation {
     Discover,
     Options,
     RefreshMods,
+    RefreshSaves,
+    RackInspect,
+    RackReview,
+    RackSave,
     StartRun,
     Create,
     Read,
@@ -20,6 +24,19 @@ pub(super) enum Operation {
 impl Operation {
     fn steps(self) -> &'static [(&'static str, &'static str)] {
         match self {
+            Self::RackInspect => &[
+                ("read", "Read the selected snapshot"),
+                ("targets", "Check installed racks and occupied units"),
+                ("validate", "Match required mods and validate hashes"),
+            ],
+            Self::RackReview => &[
+                ("read", "Verify snapshot and balance"),
+                ("validate", "Recheck selected packages"),
+                ("load", "Start Uptime with a private copy"),
+                ("catalog", "Verify hardware and store prices"),
+                ("mount", "Simulate installation in the test copy"),
+                ("reload", "Check the simulated layout and cost"),
+            ],
             Self::Upgrade => &[
                 ("copy", "Create an isolated source copy"),
                 ("load", "Upgrade through the native Uptime loader"),
@@ -50,13 +67,17 @@ impl Operation {
                 ("dependencies", "Check dependencies"),
                 ("prepare", "Prepare changes and verify preserved save bytes"),
             ],
-            Self::Save => &[
+            Self::Save | Self::RackSave => &[
                 ("integrity", "Check source and destination"),
                 ("revalidate", "Revalidate selected packages"),
                 ("backup", "Create and verify the original backup"),
                 ("write", "Write the new variant"),
                 ("metadata", "Write title, metadata and receipt"),
                 ("verify", "Verify the original remains unchanged"),
+            ],
+            Self::RefreshSaves => &[
+                ("library", "Read savegames and snapshots"),
+                ("verify", "Verify the open snapshot"),
             ],
             Self::RefreshMods => &[
                 ("scan", "Read installed packs"),
@@ -87,7 +108,11 @@ impl Operation {
 
     pub(super) fn title(self) -> &'static str {
         match self {
+            Self::RackInspect => "Checking rack compatibility",
+            Self::RackReview => "Checking fit and cost",
+            Self::RackSave => "Creating your new snapshot",
             Self::Discover => "Refreshing library",
+            Self::RefreshSaves => "Refreshing savegames",
             Self::RefreshMods => "Refreshing mod list",
             Self::StartRun => "Creating savegame",
             Self::Options => "Reading sandbox options",
@@ -107,6 +132,7 @@ impl Manager {
         operation: Operation,
         cx: &mut Context<Self>,
     ) -> async_channel::Sender<String> {
+        self.sources_open = false;
         self.select.dismiss = true;
         if !matches!(operation, Operation::Read) {
             self.pending_save = None;
@@ -209,7 +235,19 @@ impl Manager {
             Operation::Update => {
                 "Download the latest verified executable, replace this app and restart. Your savegames are preserved."
             }
+            Operation::RackInspect => {
+                "Find matching racks and check the required packages without starting scripts."
+            }
+            Operation::RackReview => {
+                "Simulation only. Your balance and saves stay unchanged. You decide whether to create a snapshot after the check."
+            }
+            Operation::RackSave => {
+                "Saving the verified layout and charging the hardware cost only in the new snapshot. The original stays unchanged."
+            }
             Operation::Discover => "Find Uptime, installed mod locations and saved snapshots.",
+            Operation::RefreshSaves => {
+                "Refresh stable and beta saves and check the current selection."
+            }
             Operation::RefreshMods => "Read mod locations and update available packages.",
             Operation::StartRun => "Create a separate savegame and verify it with Uptime.",
             Operation::Options => "Read maps, native EDD profiles and compatible line upgrades.",
@@ -228,6 +266,17 @@ impl Manager {
             .gap_3()
             .child(ui.label("SUMMARY", MUTED, noryx_ui::FONT_SMALL))
             .child(ui.label(description, TEXT, noryx_ui::FONT_META));
+        if matches!(
+            operation,
+            Operation::RackInspect | Operation::RackReview | Operation::RackSave
+        ) {
+            summary = summary.child(self.placement_summary_header());
+            if let Some(snapshot) = self.planner.placement_entry(&self.discovery.saves) {
+                summary = summary
+                    .child(ui.meta(snapshot.thread_name.clone()))
+                    .child(ui.label(snapshot.name.clone(), TEXT, FONT_BODY));
+            }
+        }
         if matches!(
             operation,
             Operation::Read | Operation::Review | Operation::Save | Operation::Upgrade
@@ -314,9 +363,13 @@ impl Manager {
             )
             .child(ui.checklist(&self.activity));
         let task_height = self.activity.steps.len() as f32 * 34. + 140.;
-        let changes = self.editor_change_labels().len()
-            + self.additions.len().min(5)
-            + self.removals.len().min(5);
+        let changes = if matches!(operation, Operation::Review | Operation::Save) {
+            self.editor_change_labels().len()
+                + self.additions.len().min(5)
+                + self.removals.len().min(5)
+        } else {
+            0
+        };
         let summary_height = 184. + changes.min(16) as f32 * 34.;
         let height = task_height
             .max(summary_height)

@@ -31,10 +31,10 @@ impl Manager {
     }
 
     pub(super) fn inspect_snapshot_status(&mut self, cx: &mut Context<Self>) {
-        let mut latest: BTreeMap<&str, &SaveEntry> = BTreeMap::new();
+        let mut latest: BTreeMap<String, &SaveEntry> = BTreeMap::new();
         if self.selected_run.is_none() {
             for entry in self.discovery.saves.iter().take(4096) {
-                let slot = latest.entry(entry.thread_id.as_str()).or_insert(entry);
+                let slot = latest.entry(entry.run_key()).or_insert(entry);
                 if entry.modified_secs > slot.modified_secs {
                     *slot = entry;
                 }
@@ -51,7 +51,7 @@ impl Manager {
             .iter()
             .take(4096)
             .filter(|entry| {
-                (Some(&entry.thread_id) == self.selected_run.as_ref()
+                (Some(&entry.run_key()) == self.selected_run.as_ref()
                     || self.selected_run.is_none() && overview.contains(&entry.path))
                     && (entry.modded.is_none() || entry.customer_count.is_none())
                     && !self.mod_status_pending.contains(&entry.path)
@@ -99,10 +99,44 @@ impl Manager {
         .detach();
     }
 
+    pub(super) fn branch_buttons(&self, placement: bool, cx: &Context<Self>) -> Div {
+        let selected = if placement {
+            self.planner.placement_beta
+        } else {
+            self.library_beta
+        };
+        let mut row = div().flex().gap_1().flex_none();
+        for (label, branch) in [("All", None), ("Stable", Some(false)), ("Beta", Some(true))] {
+            row = row.child(
+                self.ui
+                    .button(
+                        SharedString::from(format!("branch-{placement}-{label}")),
+                        label,
+                        selected == branch,
+                        !self.is_busy(),
+                    )
+                    .debug_selector(move || format!("branch-{placement}-{label}"))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        if placement {
+                            v.planner.filter_placements(branch);
+                        } else {
+                            v.library_beta = branch;
+                            v.scrolls[scrollbars::Area::Groups as usize].scroll_to_start();
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        row
+    }
     pub(super) fn groups_panel(&self, cx: &Context<Self>) -> Stateful<Div> {
         let ui = self.ui;
-        let groups =
+        let mut groups =
             library::filter_groups(library::groups(&self.discovery.saves), &self.library_query);
+        groups.retain(|g| {
+            self.library_beta
+                .is_none_or(|b| g.id.starts_with("beta:") == b)
+        });
         let mut list = div()
             .id("groups-scroll")
             .flex_none()
@@ -133,7 +167,7 @@ impl Manager {
         }
         let refresh = ui
             .refresh_button("refresh-library", !self.is_busy())
-            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.refresh_savegames(cx)));
         div()
             .id("groups-panel")
             .w(px(layout::SIDEBAR_WIDTH))
@@ -150,12 +184,30 @@ impl Manager {
                     ui.island()
                         .p_2()
                         .flex_shrink_0()
-                        .child(self.library_search.clone()),
+                        .child(self.library_search.clone())
+                        .child(self.branch_buttons(false, cx).mt_2()),
                 )
                 .content(list),
             )
     }
 
+    pub(super) fn snapshot_card(&self, entry: &SaveEntry) -> noryx_uptime_ui::EntryCard {
+        noryx_uptime_ui::EntryCard {
+            kind: noryx_uptime_ui::EntryKind::Snapshot,
+            corner_badge: Some(format!("Day {}", entry.day.unwrap_or(1)).into()),
+            title: save_name(entry).into(),
+            subtitle: entry.scenario.clone().into(),
+            detail: Some(entry_metadata(entry.modified_secs, entry.customer_count).into()),
+            balance: money(entry.cash).into(),
+            badge: library::snapshot_status(
+                library::snapshot_kind(entry),
+                entry.modded,
+                self.mod_status_pending.contains(&entry.path),
+            )
+            .into(),
+            badge_accent: entry.modded == Some(true),
+        }
+    }
     pub(super) fn snapshots_panel(&self, cx: &Context<Self>) -> Stateful<Div> {
         let ui = self.ui;
         let entries: Vec<_> = self
@@ -164,7 +216,7 @@ impl Manager {
             .iter()
             .enumerate()
             .take(4096)
-            .filter(|(_, entry)| self.selected_run.as_ref() == Some(&entry.thread_id))
+            .filter(|(_, entry)| self.selected_run.as_ref() == Some(&entry.run_key()))
             .collect();
         let mut list = div()
             .id("snapshots-scroll")
@@ -175,21 +227,7 @@ impl Manager {
         for (index, entry) in &entries {
             let selected = self.selected_save.as_ref() == Some(&entry.path);
             let path = entry.path.clone();
-            let card = noryx_uptime_ui::EntryCard {
-                kind: noryx_uptime_ui::EntryKind::Snapshot,
-                corner_badge: Some(format!("Day {}", entry.day.unwrap_or(1)).into()),
-                title: save_name(entry).into(),
-                subtitle: entry.scenario.clone().into(),
-                detail: Some(entry_metadata(entry.modified_secs, entry.customer_count).into()),
-                balance: money(entry.cash).into(),
-                badge: library::snapshot_status(
-                    library::snapshot_kind(entry),
-                    entry.modded,
-                    self.mod_status_pending.contains(&entry.path),
-                )
-                .into(),
-                badge_accent: entry.modded == Some(true),
-            };
+            let card = self.snapshot_card(entry);
             list = list.child(
                 ui.entry_card(
                     SharedString::from(format!("snapshot-{index}")),
@@ -249,7 +287,7 @@ impl Manager {
     }
 }
 
-fn run_entry(group: &library::RunGroup) -> noryx_uptime_ui::EntryCard {
+pub(super) fn run_entry(group: &library::RunGroup) -> noryx_uptime_ui::EntryCard {
     noryx_uptime_ui::EntryCard {
         kind: noryx_uptime_ui::EntryKind::Savegame,
         corner_badge: None,

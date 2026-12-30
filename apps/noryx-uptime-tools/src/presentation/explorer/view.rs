@@ -305,6 +305,11 @@ impl Manager {
         if !model.has_viewer() {
             return panel.child(ui.meta("This package has no matching local 3D model."));
         }
+        let viewport = self.studio_viewport(cx);
+        self.studio_panel(panel, actions, viewport, Some(model), cx)
+    }
+    fn studio_viewport(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let s = &self.explorer;
         let owner = cx.entity().downgrade();
         let current = s.viewport;
         let measure = gpui::canvas(
@@ -391,6 +396,100 @@ impl Manager {
         } else {
             viewport = viewport.child(div().text_color(rgb(0xbcc9da)).child("Preparing model…"));
         }
+        viewport
+    }
+    pub(in crate::presentation) fn rack_viewport(&self, cx: &Context<Self>) -> Div {
+        let ui = self.ui;
+        let panel = ui
+            .island()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .relative()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .debug_selector(|| "rack-viewer".into());
+        if let Some(reason) = self.explorer.viewer_problem() {
+            return panel.child(ui.meta(reason.to_owned()).p_3());
+        }
+        let mut actions = div()
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .items_center()
+            .p_1()
+            .gap_1()
+            .rounded(px(8.))
+            .bg(ui.rgb(BG).opacity(0.85))
+            .occlude()
+            .debug_selector(|| "rack-angle-controls".into());
+        for (i, label) in ["Studio", "Front", "Rear", "−", "+", "Fit"]
+            .into_iter()
+            .enumerate()
+        {
+            actions = actions.child(
+                ui.button_variant(
+                    ("rack-angle", i),
+                    label,
+                    ButtonVariant::Secondary,
+                    ControlSize::Small,
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let camera = &mut this.explorer.camera;
+                    match i {
+                        0 => *camera = Camera::default(),
+                        1 | 2 => {
+                            camera.yaw = if i == 1 { 0. } else { std::f32::consts::PI };
+                            camera.pitch = 0.;
+                            camera.fit();
+                        }
+                        3 => camera.zoom = (camera.zoom / 1.2).max(0.25),
+                        4 => camera.zoom = (camera.zoom * 1.2).min(8.),
+                        _ => camera.fit(),
+                    }
+                    this.render_model(cx);
+                })),
+            );
+        }
+        let float = || div().absolute().left_2().right_2().flex().justify_center();
+        let hint = if self
+            .explorer
+            .mesh
+            .as_ref()
+            .is_some_and(|m| !m.accelerated())
+        {
+            "Software · Drag to orbit · Wheel to zoom"
+        } else {
+            "Drag to orbit · Shift + drag to pan · Wheel to zoom"
+        };
+        panel
+            .child(
+                self.studio_viewport(cx)
+                    .debug_selector(|| "rack-full-image".into()),
+            )
+            .child(float().top_2().child(actions))
+            .child(
+                float().bottom_2().child(
+                    ui.label(hint, TEXT, FONT_SMALL)
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(ui.rgb(BG).opacity(0.82)),
+                ),
+            )
+    }
+    fn studio_panel(
+        &self,
+        panel: Div,
+        actions: Div,
+        viewport: Stateful<Div>,
+        model: Option<&Model>,
+        _cx: &Context<Self>,
+    ) -> Div {
+        let ui = self.ui;
+        let s = &self.explorer;
         let help = if s.mesh.as_ref().is_some_and(|m| !m.accelerated()) {
             "Software rendering   ·   Drag to orbit   ·   Shift + drag to pan"
         } else if s.camera.zoom > 1.0 {
@@ -408,9 +507,9 @@ impl Manager {
                     .child(div().flex_1())
                     .child(ui.meta(help)),
             )
-            .when(
-                !model.description.is_empty() && model.description.chars().count() <= 145,
-                |panel| panel.child(ui.meta(model.description.clone())),
+            .when_some(
+                model.filter(|m| !m.description.is_empty() && m.description.chars().count() <= 145),
+                |panel, m| panel.child(ui.meta(m.description.clone())),
             )
     }
     fn start_orbit(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {

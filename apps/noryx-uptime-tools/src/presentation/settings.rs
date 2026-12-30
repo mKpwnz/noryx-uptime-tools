@@ -35,6 +35,14 @@ impl Manager {
             )
             .child(
                 ui.row(
+                    "Rack Studio default view",
+                    "Choose the view used when opening a rack design.",
+                    self.select_button(select::Target::RackView, cx),
+                )
+                .rounded(px(8.)),
+            )
+            .child(
+                ui.row(
                     "Workshop previews",
                     "Display cached Steam Workshop images beside mods.",
                     ui.switch("toggle-avatars", self.avatars_enabled, !self.is_busy())

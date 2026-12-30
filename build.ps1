@@ -1,4 +1,4 @@
-param([switch]$SkipChecks, [switch]$PublicOnly, [switch]$VersionedDev)
+param([switch]$SkipChecks, [switch]$PublicOnly, [switch]$VersionedDev, [switch]$VerifyOnly)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 function Preserve-LockedExecutable([string]$RelativePath) {
@@ -113,17 +113,19 @@ try {
     if ($versionInfo.CompanyName -ne 'NORYX' -or $versionInfo.ProductName -ne 'NORYX | Uptime Tools' -or $versionInfo.ProductVersion -ne $package.version) {
         throw 'Windows product/version metadata does not match the release.'
     }
-    $deliveryName = 'noryx-uptime-tools-' + $package.version + '-windows-x64'
-    $destination = Join-Path $PSScriptRoot ('dist/' + $deliveryName)
-    if ($VersionedDev -and (Test-Path -LiteralPath $destination)) { throw "Delivery already exists for $($package.version)" }
-    New-Item -ItemType Directory -Force $destination | Out-Null
-    Copy-Item -LiteralPath 'target/release/noryx-uptime-tools.exe' -Destination (Join-Path $destination 'noryx-uptime-tools.exe') -Force
-    $deliveryFiles = @(Get-ChildItem -LiteralPath $destination -Force)
-    if ($deliveryFiles.Count -ne 1 -or $deliveryFiles[0].Name -ne 'noryx-uptime-tools.exe' -or $deliveryFiles[0].PSIsContainer -or ($deliveryFiles[0].Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-        throw 'Public delivery must contain only noryx-uptime-tools.exe. Keep Component Lab and library files in developer output.'
+    if (-not $VerifyOnly) {
+        $deliveryName = 'noryx-uptime-tools-' + $package.version + '-windows-x64'
+        $destination = Join-Path $PSScriptRoot ('dist/' + $deliveryName)
+        if ($VersionedDev -and (Test-Path -LiteralPath $destination)) { throw "Delivery already exists for $($package.version)" }
+        New-Item -ItemType Directory -Force $destination | Out-Null
+        Copy-Item -LiteralPath 'target/release/noryx-uptime-tools.exe' -Destination (Join-Path $destination 'noryx-uptime-tools.exe') -Force
+        $deliveryFiles = @(Get-ChildItem -LiteralPath $destination -Force)
+        if ($deliveryFiles.Count -ne 1 -or $deliveryFiles[0].Name -ne 'noryx-uptime-tools.exe' -or $deliveryFiles[0].PSIsContainer -or ($deliveryFiles[0].Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+            throw 'Public delivery must contain only noryx-uptime-tools.exe. Keep Component Lab and library files in developer output.'
+        }
+        $binaryHash = (Get-FileHash -LiteralPath (Join-Path $destination 'noryx-uptime-tools.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+        @{version=$package.version; sha256=$binaryHash; asset='noryx-uptime-tools.exe'; standalone=$true; license_texts='release-asset'} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'target/release-delivery.json') -Encoding utf8
     }
-    $binaryHash = (Get-FileHash -LiteralPath (Join-Path $destination 'noryx-uptime-tools.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
-    @{version=$package.version; sha256=$binaryHash; asset='noryx-uptime-tools.exe'; standalone=$true; license_texts='release-asset'} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'target/release-delivery.json') -Encoding utf8
     if (-not $PublicOnly) {
         Preserve-LockedExecutable 'target/release/noryx-uptime-tools.exe'
         & cargo build -p noryx-uptime-tools --release --features diagnostics --locked
@@ -136,7 +138,7 @@ try {
         $devAssets = Get-Content -LiteralPath $devOutput -Raw | ConvertFrom-Json
         if (-not $devAssets.preview_tools -or -not $devAssets.dev_build -or $devAssets.version -ne $package.version) { throw 'Diagnostics must be enabled only in the local development output.' }
     }
-    if (-not $VersionedDev) { Remove-ObsoleteBuilds }
+    if (-not $VersionedDev -and -not $VerifyOnly) { Remove-ObsoleteBuilds }
     if (-not $PublicOnly) {
         $testDirectory = Join-Path $PSScriptRoot 'target/update-test'
         New-Item -ItemType Directory -Force $testDirectory | Out-Null
@@ -145,14 +147,14 @@ try {
         & rustc --edition 2024 -D warnings -O tools/update-test.rs -o (Join-Path $testDirectory 'noryx-uptime-tools-update-test.exe')
         if ($LASTEXITCODE -ne 0) { throw 'Updater test launcher build failed.' }
         . (Join-Path $PSScriptRoot 'build-support/dev-output.ps1')
-        if (-not $PublicOnly) { Export-DevBuild $package.version $PSScriptRoot -VersionedDev $VersionedDev }
+        if (-not $VerifyOnly) { Export-DevBuild $package.version $PSScriptRoot -VersionedDev $VersionedDev }
     }
-    if ($PublicOnly) {
+    if ($PublicOnly -and -not $VerifyOnly) {
         . (Join-Path $PSScriptRoot 'build-support/dev-output.ps1')
         Export-DevBuild $package.version $PSScriptRoot $false $true -VersionedDev $VersionedDev
     }
     Write-Output ('Cargo build executable: ' + (Join-Path $PSScriptRoot 'target/release/noryx-uptime-tools.exe'))
-    Write-Output ('Built standalone release: ' + (Join-Path $destination 'noryx-uptime-tools.exe'))
+    if (-not $VerifyOnly) { Write-Output ('Built standalone release: ' + (Join-Path $destination 'noryx-uptime-tools.exe')) }
 } finally {
     [Environment]::SetEnvironmentVariable('NORYX_NOTICES_FILE', $previousNotices, 'Process')
     Pop-Location

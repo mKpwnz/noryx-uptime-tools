@@ -8,14 +8,23 @@ pub(super) type ChoiceState = SelectState<Vec<SharedString>>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Target {
     Appearance,
+    RackView,
+    ProjectSort,
     Beta(usize),
 }
 pub(super) struct State {
     pub appearance: Entity<ChoiceState>,
+    rack_view: Entity<ChoiceState>,
+    project_sort: Entity<ChoiceState>,
     pub dismiss: bool,
 }
 impl State {
-    pub fn new(mode: theme::Mode, window: &mut Window, cx: &mut Context<Manager>) -> Self {
+    pub fn new(
+        mode: theme::Mode,
+        default_view: theme::RackView,
+        window: &mut Window,
+        cx: &mut Context<Manager>,
+    ) -> Self {
         let values: Vec<SharedString> = ["System", "Light", "Dark"]
             .into_iter()
             .map(SharedString::from)
@@ -47,7 +56,53 @@ impl State {
             },
         )
         .detach();
+        let choices = theme::RackView::OPTIONS;
+        let selected = choices
+            .iter()
+            .position(|(_, v)| *v == default_view)
+            .map(IndexPath::new);
+        let labels = choices
+            .iter()
+            .map(|(label, _)| SharedString::from(*label))
+            .collect::<Vec<_>>();
+        let rack_view = cx.new(|cx| SelectState::new(labels, selected, window, cx));
+        cx.subscribe_in(
+            &rack_view,
+            window,
+            |this, _, event: &SelectEvent<Vec<SharedString>>, _, cx| {
+                if !this.is_busy()
+                    && let SelectEvent::Confirm(Some(label)) = event
+                    && let Some((_, mode)) = theme::RackView::OPTIONS
+                        .iter()
+                        .find(|(s, _)| *s == label.as_ref())
+                {
+                    this.preferences.rack_view = *mode;
+                    this.remember_preferences();
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        let names = ["Name", "Capacity", "Cost"]
+            .into_iter()
+            .map(SharedString::from)
+            .collect::<Vec<_>>();
+        let project_sort =
+            cx.new(|cx| SelectState::new(names, Some(IndexPath::new(0)), window, cx));
+        cx.subscribe_in(
+            &project_sort,
+            window,
+            |this, _, event: &SelectEvent<Vec<SharedString>>, _, cx| {
+                if let SelectEvent::Confirm(Some(name)) = event {
+                    this.planner.project_sort = name.to_string();
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         Self {
+            project_sort,
+            rack_view,
             appearance,
             dismiss: false,
         }
@@ -98,6 +153,12 @@ impl Manager {
         }
         self.select.dismiss = false;
         self.select
+            .project_sort
+            .update(cx, |state, cx| state.dismiss(cx));
+        self.select
+            .rack_view
+            .update(cx, |state, cx| state.dismiss(cx));
+        self.select
             .appearance
             .update(cx, |state, cx| state.dismiss(cx));
         for field in &self.editor.beta.fields {
@@ -108,6 +169,16 @@ impl Manager {
     }
     pub(super) fn select_button(&self, target: Target, _: &Context<Self>) -> Stateful<Div> {
         let (state, label, id) = match target {
+            Target::ProjectSort => (
+                Some(&self.select.project_sort),
+                "Name".to_owned(),
+                "project-sort".to_owned(),
+            ),
+            Target::RackView => (
+                Some(&self.select.rack_view),
+                "Live 3D".to_owned(),
+                "rack-view-select".to_owned(),
+            ),
             Target::Appearance => (
                 Some(&self.select.appearance),
                 "System".to_owned(),

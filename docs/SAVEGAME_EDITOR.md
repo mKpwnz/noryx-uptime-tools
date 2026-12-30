@@ -1,4 +1,8 @@
-# Savegame editor — v0.1.12
+# Savegame editor — v0.1.33
+
+Use **Source update → Savegames** from any main workspace to reload the configured save library. Tools checks whether the open snapshot has changed on disk. A changed snapshot with pending edits stays open with a warning. A refresh also clears any pending rack purchase review. **Mods** and **Sandbox options** have separate refresh commands.
+
+The savegame list can show **All**, **Stable** or **Beta**. Tools reads Beta runs from `saves/branches/beta` with its own `threads.json`. Identical thread IDs on different branches stay separate. Edited variants stay beside their source snapshot. The selector does not change your installed Steam branch. Version and structure checks apply to both branches.
 
 Choose a savegame and snapshot. Selection becomes active only after a successful read; unsupported/failed reads leave the snapshot list available. A successful selection starts on General. The selected sidebar header includes Last saved.
 

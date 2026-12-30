@@ -17,7 +17,8 @@ pub fn groups(saves: &[SaveEntry]) -> Vec<RunGroup> {
     let mut groups: Vec<RunGroup> = Vec::new();
     let mut index = BTreeMap::new();
     for entry in saves.iter().take(4096) {
-        if let Some(position) = index.get(&entry.thread_id).copied() {
+        let key = entry.run_key();
+        if let Some(position) = index.get(&key).copied() {
             let group: &mut RunGroup = &mut groups[position];
             group.count += 1;
             if entry.modified_secs > group.modified_secs {
@@ -27,9 +28,9 @@ pub fn groups(saves: &[SaveEntry]) -> Vec<RunGroup> {
                 group.site = entry.site.clone();
             }
         } else {
-            index.insert(entry.thread_id.clone(), groups.len());
+            index.insert(key.clone(), groups.len());
             groups.push(RunGroup {
-                id: entry.thread_id.clone(),
+                id: key,
                 name: entry.thread_name.clone(),
                 scenario: entry.scenario.clone(),
                 site: entry.site.clone(),

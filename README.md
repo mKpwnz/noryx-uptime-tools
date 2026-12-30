@@ -6,9 +6,19 @@ Edit your Uptime snapshots, manage their hardware mods or create a sandbox with 
 
 **Both macOS builds — Apple Silicon (ARM64) and Intel (x64) — are EXPERIMENTAL.** Startup and game integration are unverified. See the platform notes below before downloading.
 
+## Local preview · v0.1.33
+
+[Rack Studio](docs/RACK_PLANNER.md) organizes designs in a searchable project tree. Select a rack to preview its layout, 3D model or device list. **Open rack** starts the designer. **Place rack in savegame** starts an independent purchase review. Preview racks, drag them into folders and edit several designs in separate windows. Select multiple PNG views, including a labelled plan and a combined gallery. The output folder opens after export. The catalog groups hardware by height and filters by type and source. **Placement** checks the selected snapshot against the installed runner. Review the 3D rack, front layout and itemized prices together, then verify the highlighted destinations and their slot numbers before simulating a purchase. Blanking panels and cable managers are priced per installed unit. It can add or update required installed hardware mods with your approval and purchase devices for a compatible rack while retaining recognized preinstalled hardware in a verified snapshot copy. The original remains unchanged.
+
 ## New in v0.1.12
 
 **Mod Explorer** now displays Modular Collection models such as MC-B11 and MC 400Q with their original colors and textures.
+
+The **Source update** menu refreshes savegames, mods or sandbox options from the main window. Each scan has its own progress dialog.
+
+Rack placement uses an offline floor plan with available, selected and blocked racks. Hover for the reason a rack is blocked. Failed checks keep your selection visible and include a **Copy details** action.
+
+Savegame editor and Rack Studio list Stable and Beta saves separately. For snapshots with existing Lua mods, Placement shows the required scripts before review. Only trusted, matching packages can run in a private Uptime profile after confirmation.
 
 **New run** now supports standalone Lua mods such as **Auto LACP**. Add one Local or Workshop copy to a new scenario, check the version and choose **Allow Lua for this run** only if you trust the mod. Switching copies clears permission.
 

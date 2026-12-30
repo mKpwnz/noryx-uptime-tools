@@ -91,6 +91,9 @@ impl Manager {
                     move |this, _, window, cx| {
                         this.header.release();
                         cx.stop_propagation();
+                        if close && !this.allow_rack_close(cx) {
+                            return;
+                        }
                         if let Err(error) = crate::native_window::request_action(window, area) {
                             this.fail(error);
                             cx.notify();

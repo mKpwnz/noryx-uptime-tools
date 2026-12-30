@@ -1,5 +1,6 @@
 //! Offscreen hardware rendering with a bounded software fallback.
 mod gpu;
+mod rack;
 mod schematic;
 mod vanilla;
 use glam::{Mat3, Vec2, Vec3};
@@ -18,14 +19,18 @@ pub struct Mesh {
 struct Marker {
     p: [f32; 3],
     power: bool,
+    psu: bool,
 }
+#[derive(Clone)]
 struct Part {
+    slots: Vec<u8>,
     vertices: Vec<Vertex>,
     ids: Vec<usize>,
     color: [f32; 3],
     material: [f32; 2],
     texture: Option<Arc<RgbaImage>>,
 }
+#[derive(Clone)]
 struct Vertex {
     p: [f32; 3],
     n: [f32; 3],
@@ -77,10 +82,13 @@ impl Bounds {
     fn new(mesh: &Mesh) -> Result<Self> {
         let mut lo = Vec3::splat(f32::MAX);
         let mut hi = Vec3::splat(f32::MIN);
-        for v in mesh.parts.iter().flat_map(|p| &p.vertices) {
-            let point = Vec3::from_array(v.p);
-            lo = lo.min(point);
-            hi = hi.max(point);
+        for part in &mesh.parts {
+            let max_y = f32::from(*part.slots.iter().max().unwrap_or(&0)) * rack::UNIT;
+            for v in &part.vertices {
+                let point = Vec3::from_array(v.p);
+                lo = lo.min(point);
+                hi = hi.max(point + Vec3::Y * max_y);
+            }
         }
         let span = (hi - lo).max_element();
         ensure!(
@@ -357,14 +365,21 @@ impl Mesh {
                 tint: [depth; 3],
             }
         };
-        let points: Vec<Vec<_>> = self
-            .parts
-            .iter()
-            .map(|part| {
-                part.vertices
+        let screen = |p: Point| Point {
+            x: w as f32 * (0.5 + offset.x + p.x * scale.x),
+            y: h as f32 * (0.5 - offset.y + p.y * scale.y),
+            ..p
+        };
+        let mut frame = Frame::new(w, h, sy * cy);
+        for part in &self.parts {
+            for &slot in &part.slots {
+                let pts: Vec<_> = part
+                    .vertices
                     .iter()
                     .map(|v| {
-                        let mut p = project(v.p, v.uv);
+                        let mut position = v.p;
+                        position[1] += f32::from(slot) * rack::UNIT;
+                        let mut p = project(position, v.uv);
                         p.tint = v.tint.map(|c| c * p.z);
                         let [nx, ny, nz] = v.n;
                         let side = nx * cy - nz * sy;
@@ -376,29 +391,18 @@ impl Mesh {
                             + 0.38 * (-side).max(0.)
                             + 0.28 * side.max(0.)
                             + 0.09 * rim;
-                        p
+                        screen(p)
                     })
-                    .collect()
-            })
-            .collect();
-        let screen = |p: Point| Point {
-            x: w as f32 * (0.5 + offset.x + p.x * scale.x),
-            y: h as f32 * (0.5 - offset.y + p.y * scale.y),
-            ..p
-        };
-        let mut frame = Frame::new(w, h, sy * cy);
-        for (part, mut pts) in self.parts.iter().zip(points) {
-            for p in &mut pts {
-                *p = screen(*p);
-            }
-            for tri in part.ids.chunks_exact(3) {
-                let ny = part.vertices[tri[0]].n[1];
-                frame.triangle(
-                    [pts[tri[0]], pts[tri[1]], pts[tri[2]]],
-                    part.color,
-                    ny > 0.9 && part.material[0] > 0.45,
-                    part.texture.as_deref(),
-                )?;
+                    .collect();
+                for tri in part.ids.chunks_exact(3) {
+                    let ny = part.vertices[tri[0]].n[1];
+                    frame.triangle(
+                        [pts[tri[0]], pts[tri[1]], pts[tri[2]]],
+                        part.color,
+                        ny > 0.9 && part.material[0] > 0.45,
+                        part.texture.as_deref(),
+                    )?;
+                }
             }
         }
         if cam.markers {

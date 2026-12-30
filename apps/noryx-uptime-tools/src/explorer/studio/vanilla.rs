@@ -1,5 +1,6 @@
 //! Read one catalogue-matched static product. No resource loader, paths from
 //! the pack, scripts, external dependencies or persistent outputs.
+mod hq;
 mod nodes;
 use super::*;
 use crate::explorer::references::Preview;
@@ -20,7 +21,11 @@ struct Import {
     offset: u64,
     length: usize,
 }
-fn index(r: &mut (impl Read + Seek), preview: Preview<'_>) -> Result<(Import, Option<Import>)> {
+fn index(
+    r: &mut (impl Read + Seek),
+    preview: Preview<'_>,
+    mut hq: Option<&mut hq::Materials>,
+) -> Result<(Import, Option<Import>)> {
     let (key, suffix) = match preview {
         Preview::Render(key)
             if [
@@ -30,6 +35,11 @@ fn index(r: &mut (impl Read + Seek), preview: Preview<'_>) -> Result<(Import, Op
                 "gateway_",
                 "edd_",
                 "pp_",
+                "mpo_tray_",
+                "mpo_slot_blank",
+                "mpo_cassette_16f",
+                "mpo_adapter_plate",
+                "mpo_plate_tray_",
                 "bp_",
                 "hcm_",
                 "hbb_",
@@ -88,6 +98,11 @@ fn index(r: &mut (impl Read + Seek), preview: Preview<'_>) -> Result<(Import, Op
         r.read_exact(&mut digest)?;
         let flags = number(r)?;
         let path = std::str::from_utf8(name)?.trim_end_matches('\0');
+        if let Some(hq) = hq.as_mut()
+            && let Some(at) = base.checked_add(off)
+        {
+            hq.record(path, at, len, dir, flags);
+        }
         let matches = |start: &str, end: &str| {
             path.strip_prefix(start)
                 .and_then(|v| v.strip_suffix(end))
@@ -148,19 +163,20 @@ fn palette(f: &mut (impl Read + Seek), entry: Import) -> Result<RgbaImage> {
     reader.limits(limits);
     Ok(reader.decode()?.into_rgba8())
 }
-fn scene(game: &Path, preview: Preview<'_>) -> Result<(Vec<u8>, Option<Arc<RgbaImage>>)> {
-    let path = game.join("Uptime.pck");
-    crate::save::regular_path(&path)?;
-    let mut f = BufReader::new(std::fs::File::open(path)?);
+fn scene(
+    f: &mut (impl Read + Seek),
+    preview: Preview<'_>,
+    hq: Option<&mut hq::Materials>,
+) -> Result<(Vec<u8>, Option<Arc<RgbaImage>>)> {
     let (
         Import {
             offset: at,
             length: len,
         },
         colors,
-    ) = index(&mut f, preview)?;
+    ) = index(f, preview, hq)?;
     let colors = colors
-        .and_then(|entry| palette(&mut f, entry).ok())
+        .and_then(|entry| palette(f, entry).ok())
         .map(Arc::new);
     f.seek(SeekFrom::Start(at))?;
     let mut stream = f.take(len as u64);
@@ -210,7 +226,12 @@ impl<'a> Reader<'a> {
         Ok(std::str::from_utf8(self.take(n)?)?.trim_end_matches('\0'))
     }
 }
-fn resources(data: &[u8]) -> Result<(Vec<&str>, Vec<usize>)> {
+struct Table<'a> {
+    names: Vec<&'a str>,
+    offsets: Vec<usize>,
+    external: Vec<&'a str>,
+}
+fn resources<'a>(data: &'a [u8], kind: &str) -> Result<Table<'a>> {
     let mut r = Reader(data);
     ensure!(
         r.u()? == 0 && r.u()? == 0 && r.u()? == 4,
@@ -219,7 +240,7 @@ fn resources(data: &[u8]) -> Result<(Vec<&str>, Vec<usize>)> {
     r.u()?;
     let ver = r.u()?;
     ensure!(
-        (5..=6).contains(&ver) && r.text()? == "PackedScene",
+        (5..=6).contains(&ver) && r.text()? == kind,
         "Unexpected format {ver}"
     );
     r.take(8)?;
@@ -229,9 +250,10 @@ fn resources(data: &[u8]) -> Result<(Vec<&str>, Vec<usize>)> {
     let names = (0..r.count(16384)?)
         .map(|_| r.text())
         .collect::<Result<Vec<_>>>()?;
+    let mut external = Vec::new();
     for _ in 0..r.count(4096)? {
         r.text()?;
-        r.text()?;
+        external.push(r.text()?);
         if flags & 2 != 0 {
             r.take(8)?;
         }
@@ -246,12 +268,17 @@ fn resources(data: &[u8]) -> Result<(Vec<&str>, Vec<usize>)> {
         );
         offsets.push(pos);
     }
-    Ok((names, offsets))
+    Ok(Table {
+        names,
+        offsets,
+        external,
+    })
 }
 #[derive(Default)]
 struct Surface<'a> {
     name: &'a str,
     material: Option<usize>,
+    external: Option<usize>,
     format: u64,
     count: usize,
     primitive: u64,
@@ -364,9 +391,7 @@ impl<'a> Reader<'a> {
                     ensure!(self.u()? == 24, "Invalid material reference");
                     match self.u()? {
                         2 => s.material = Some(self.u()? as usize),
-                        3 => {
-                            self.u()?;
-                        }
+                        3 => s.external = Some(self.u()? as usize),
                         0 => {}
                         _ => bail!("Unsupported material"),
                     }
@@ -399,12 +424,17 @@ impl<'a> Reader<'a> {
 struct Finish {
     color: [f32; 3],
     pbr: [f32; 2],
+    albedo: Option<usize>,
+    image: Option<Arc<RgbaImage>>,
+    scale: [f32; 2],
 }
 
 impl Finish {
     fn read(r: &mut Reader<'_>, names: &[&str]) -> Result<Self> {
         let mut color = [1.; 3];
         let mut pbr = [0., 1.];
+        let mut albedo = None;
+        let mut scale = [1.; 2];
         let unit = |r: &mut Reader<'_>| -> Result<f32> {
             let v = f32::from_bits(r.u()?);
             ensure!((0.0..=1.0).contains(&v), "Invalid material");
@@ -415,6 +445,25 @@ impl Finish {
                 .get(r.u()? as usize)
                 .context("Unknown material property")?
             {
+                "albedo_texture" => {
+                    ensure!(r.u()? == 24, "Invalid texture");
+                    match r.u()? {
+                        3 => albedo = Some(r.u()? as usize),
+                        2 => {
+                            r.u()?;
+                        }
+                        0 => {}
+                        _ => bail!("Unsupported image reference"),
+                    }
+                }
+                "uv1_scale" => {
+                    ensure!(r.u()? == 12, "Invalid UV scale");
+                    for x in &mut scale {
+                        *x = f32::from_bits(r.u()?);
+                        ensure!(x.abs() <= 4096., "Invalid UV scale");
+                    }
+                    r.u()?;
+                }
                 "albedo_color" => {
                     ensure!(r.u()? == 20, "Invalid albedo");
                     for c in &mut color {
@@ -434,14 +483,25 @@ impl Finish {
                 _ => r.skip(0)?,
             }
         }
-        Ok(Self { color, pbr })
+        Ok(Self {
+            color,
+            pbr,
+            albedo,
+            scale,
+            image: None,
+        })
     }
 }
 
 // Decode only static surfaces, embedded material values and placement data.
 // No script, animation, external resource or engine node is instantiated.
-fn parts(data: &[u8], texture: &Option<Arc<RgbaImage>>, preview: Preview<'_>) -> Result<Vec<Part>> {
-    let (names, offsets) = resources(data)?;
+fn parts(
+    data: &[u8],
+    texture: &Option<Arc<RgbaImage>>,
+    preview: Preview<'_>,
+    finishes_ext: &std::collections::BTreeMap<usize, Finish>,
+) -> Result<Vec<Part>> {
+    let Table { names, offsets, .. } = resources(data, "PackedScene")?;
     let mut meshes = std::collections::BTreeMap::new();
     let mut finishes = std::collections::BTreeMap::new();
     let mut layout = None;
@@ -488,9 +548,22 @@ fn parts(data: &[u8], texture: &Option<Arc<RgbaImage>>, preview: Preview<'_>) ->
                 .context("Large model")?;
             ensure!(result.len() < 2048, "Too many parts");
             let mut part = surface.part(texture)?;
-            if let Some(material) = surface.material.and_then(|id| finishes.get(&id)) {
+            if let Some(material) = surface
+                .material
+                .and_then(|id| finishes.get(&id))
+                .or_else(|| surface.external.and_then(|id| finishes_ext.get(&id)))
+            {
                 part.color = material.color;
                 part.material = material.pbr;
+                if let Some(img) = &material.image {
+                    part.texture = Some(img.clone());
+                }
+                if material.scale != [1.; 2] {
+                    for v in &mut part.vertices {
+                        v.uv[0] *= material.scale[0];
+                        v.uv[1] *= material.scale[1];
+                    }
+                }
             }
             nodes::transform(&mut part, t)?;
             result.push(part);
@@ -621,6 +694,7 @@ impl Surface<'_> {
             [0.32, 0.34, 0.37]
         };
         Ok(Part {
+            slots: vec![0],
             vertices,
             ids,
             color,
@@ -631,8 +705,35 @@ impl Surface<'_> {
 }
 impl Mesh {
     pub(crate) fn vanilla(game: &Path, preview: Preview<'_>) -> Result<Self> {
-        let (data, texture) = scene(game, preview)?;
-        let parts = parts(&data, &texture, preview)?;
+        Self::vanilla_quality(game, preview, false)
+    }
+    pub(crate) fn installed(game: &Path, preview: Preview<'_>) -> bool {
+        let path = game.join("Uptime.pck");
+        crate::save::regular_path(&path).is_ok()
+            && std::fs::File::open(path)
+                .is_ok_and(|f| index(&mut BufReader::new(f), preview, None).is_ok())
+    }
+    pub(crate) fn vanilla_quality(game: &Path, preview: Preview<'_>, hq: bool) -> Result<Self> {
+        let mut mesh = Self::vanilla_mesh(game, preview, hq)?;
+        mesh.populate_panel(game, preview, hq, 0)?;
+        Ok(mesh)
+    }
+    pub(super) fn vanilla_mesh(game: &Path, preview: Preview<'_>, hq: bool) -> Result<Self> {
+        let path = game.join("Uptime.pck");
+        crate::save::regular_path(&path)?;
+        let mut f = BufReader::new(std::fs::File::open(path)?);
+        let mut materials = hq::Materials::default();
+        let (data, texture) = scene(&mut f, preview, hq.then_some(&mut materials))?;
+        let mut external = std::collections::BTreeMap::new();
+        if hq {
+            let table = resources(&data, "PackedScene")?;
+            for (id, path) in table.external.into_iter().enumerate().take(128) {
+                if let Ok(material) = materials.resolve(&mut f, path) {
+                    external.insert(id, material);
+                }
+            }
+        }
+        let parts = parts(&data, &texture, preview, &external)?;
         let mesh = Self {
             parts,
             markers: vec![],
@@ -641,6 +742,42 @@ impl Mesh {
         Bounds::new(&mesh)?;
         Ok(mesh)
     }
+}
+#[test]
+#[ignore = "Installed Uptime, synthetic in-memory previews only"]
+fn rack_sources() -> Result<()> {
+    let game = std::env::var("NORYX_TEST_GAME")?;
+    let root = std::env::var("NORYX_TEST_ROOT")?;
+    let p = crate::explorer::products::read(Path::new(&game), Path::new(&root))?;
+    let mut families = std::collections::BTreeSet::new();
+    let mut textured = 0;
+    for m in &p.models {
+        if m.category != "Rack" && !families.insert(m.category) {
+            continue;
+        }
+        let Some(preview) = m.preview() else { continue };
+        let mesh = Mesh::vanilla_quality(Path::new(&game), preview, true)?;
+        let bounds = Bounds::new(&mesh)?;
+        let maps = mesh
+            .parts
+            .iter()
+            .filter(|v| v.texture.as_ref().is_some_and(|t| t.width() > 128))
+            .count();
+        eprintln!(
+            "{} {} {:?} {:?} center {:?} maps {maps}",
+            m.category,
+            m.name,
+            m.specs
+                .iter()
+                .filter(|(k, _)| matches!(*k, "Height" | "Capacity" | "Form"))
+                .collect::<Vec<_>>(),
+            bounds.half * bounds.span * 2.,
+            bounds.center
+        );
+        textured += maps;
+    }
+    assert!(textured > 0);
+    Ok(())
 }
 #[test]
 fn rejects_protected_or_ambiguous_imports() {
@@ -660,14 +797,15 @@ fn rejects_protected_or_ambiguous_imports() {
     entry.extend(16u64.to_le_bytes());
     entry.extend([0; 20]);
     header.extend(&entry);
-    let valid = |data: &[u8]| index(&mut Cursor::new(data), Preview::Render("host_test")).is_ok();
+    let valid =
+        |data: &[u8]| index(&mut Cursor::new(data), Preview::Render("host_test"), None).is_ok();
     assert!(valid(&header));
     for invalid in [
         Preview::Render("host_../other"),
         Preview::Component("world"),
         Preview::Kit("Frame"),
     ] {
-        assert!(index(&mut Cursor::new(&header), invalid).is_err());
+        assert!(index(&mut Cursor::new(&header), invalid, None).is_err());
     }
     header[20] = 3;
     assert!(!valid(&header));
@@ -679,7 +817,15 @@ fn rejects_protected_or_ambiguous_imports() {
     header[56] = 2;
     header.extend(entry);
     assert!(!valid(&header));
-    assert!(parts(&[0; 100], &None, Preview::Render("host_test")).is_err());
+    assert!(
+        parts(
+            &[0; 100],
+            &None,
+            Preview::Render("host_test"),
+            &Default::default()
+        )
+        .is_err()
+    );
 }
 #[test]
 #[ignore = "Requires installed Uptime and an isolated catalogue directory"]

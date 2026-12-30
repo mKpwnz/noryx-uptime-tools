@@ -41,6 +41,12 @@ pub(super) struct Explorer {
     revision: u64,
 }
 impl Explorer {
+    pub(super) fn rack_aspect(&self) -> f32 {
+        if self.viewport.0 == 0 || self.viewport.1 == 0 {
+            return 1.;
+        }
+        (self.viewport.0 as f32 / self.viewport.1 as f32).clamp(0.25, 4.)
+    }
     pub(super) fn new(cx: &mut Context<Manager>) -> Self {
         let search = cx.new(|cx| {
             input::TextInput::new(cx, "").with_placeholder("Search mods, models or ports…")
@@ -141,6 +147,14 @@ impl Explorer {
     pub(super) fn selected(&self) -> Option<&Model> {
         self.catalog.packages.get(self.pack)?.models.get(self.model)
     }
+    pub(super) fn set_rack(&mut self, mesh: Arc<Mesh>) {
+        self.revision += 1;
+        self.message = None;
+        self.mesh = Some(mesh);
+    }
+    pub(super) fn viewer_problem(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
     fn clear_frame(&mut self, cx: &mut Context<Manager>) {
         if let Some(old) = self.image.take() {
             cx.drop_image(old, None);
@@ -149,6 +163,7 @@ impl Explorer {
 }
 impl Manager {
     pub(super) fn reset_explorer(&mut self, cx: &mut Context<Self>) {
+        self.reset_racks(cx);
         let s = &mut self.explorer;
         s.epoch += 1;
         s.roots = None;
@@ -165,6 +180,8 @@ impl Manager {
         if state.loading || (state.game == game && state.roots.as_ref() == Some(&roots)) {
             return;
         }
+        self.reset_racks(cx);
+        let state = &mut self.explorer;
         state.loading = true;
         state.epoch += 1;
         state.reading = None;
@@ -259,7 +276,7 @@ impl Manager {
     }
     // Metadata first. A search may index remaining sources, one at a time.
     // Always prioritize expanded nodes, and never preload a GLB.
-    fn load_next_source(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_next_source(&mut self, cx: &mut Context<Self>) {
         let s = &mut self.explorer;
         if s.loading || s.reading.is_some() {
             return;
@@ -270,11 +287,14 @@ impl Manager {
             .copied()
             .find(|i| !s.loaded.contains(i))
             .or_else(|| {
-                (!s.query.is_empty())
+                (self.page == Page::Rack || !s.query.is_empty())
                     .then(|| (0..s.catalog.packages.len()).find(|i| !s.loaded.contains(i)))
                     .flatten()
             });
-        let Some(i) = next else { return };
+        let Some(i) = next else {
+            self.prepare_racks(cx);
+            return;
+        };
         let Some(p) = s.catalog.packages.get(i) else {
             return;
         };
@@ -369,9 +389,10 @@ impl Manager {
         if s.rendering || viewport.0 == 0 || viewport.1 == 0 {
             return;
         }
-        let Some(model) = s.selected().filter(|m| m.has_viewer()).cloned() else {
+        let model = s.selected().filter(|m| m.has_viewer()).cloned();
+        if model.is_none() && (self.page != Page::Rack || s.mesh.is_none()) {
             return;
-        };
+        }
         let revision = s.revision;
         let camera = s.camera;
         let quick = s.drag.is_some();
@@ -382,19 +403,24 @@ impl Manager {
         let task = cx.background_spawn(async move {
             let mesh = match mesh {
                 Some(mesh) => mesh,
-                None => Arc::new(if let Some(path) = model.path {
-                    Mesh::load(&path)?
-                } else if let Some(preview) = model.preview()
-                    && let Some(game) = game
-                    && let Ok(mesh) = Mesh::vanilla(&game, preview)
-                {
-                    original = true;
-                    mesh
-                } else if let Some(base) = model.chassis {
-                    Mesh::schematic(&base)
-                } else {
-                    anyhow::bail!("No preview")
-                }),
+                None => {
+                    let Some(model) = model else {
+                        anyhow::bail!("No model")
+                    };
+                    Arc::new(if let Some(path) = model.path {
+                        Mesh::load(&path)?
+                    } else if let Some(preview) = model.preview()
+                        && let Some(game) = game
+                        && let Ok(mesh) = Mesh::vanilla(&game, preview)
+                    {
+                        original = true;
+                        mesh
+                    } else if let Some(base) = model.chassis {
+                        Mesh::schematic(&base)
+                    } else {
+                        anyhow::bail!("No preview")
+                    })
+                }
             };
             let mut pixels = mesh.render(camera, quick, viewport)?;
             for p in pixels.pixels_mut() {

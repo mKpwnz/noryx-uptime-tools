@@ -174,7 +174,11 @@ pub fn hardware_only(path: &Path, manifest: &Manifest) -> Result<()> {
         "Hardware pack must declare affects_gameplay"
     );
     let mut count = 0;
-    for (filename, key) in [("hosts.json", "hosts"), ("switches.json", "switches")] {
+    for (filename, key) in [
+        ("hosts.json", "hosts"),
+        ("switches.json", "switches"),
+        ("cable_managers.json", "cable_managers"),
+    ] {
         let file = path.join("hardware").join(filename);
         if !file.exists() {
             continue;

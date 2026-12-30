@@ -2,6 +2,48 @@ use super::*;
 use crate::library;
 
 impl Manager {
+    pub(super) fn error_panel(
+        &self,
+        title: &'static str,
+        message: &str,
+        hint: &str,
+        cx: &Context<Self>,
+    ) -> Div {
+        let full = format!(
+            "Uptime Tools v{} · {title}\n{message}",
+            env!("CARGO_PKG_VERSION")
+        );
+        let mut detail = message.chars().take(480).collect::<String>();
+        if detail.len() < message.len() {
+            detail.push('…');
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_w_0()
+            .debug_selector(|| "error-panel".into())
+            .child(
+                noryx_ui::catalog::controls::alert::Alert::error("action-error", detail)
+                    .title(title),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(self.ui.meta(hint.to_owned()).flex_1().min_w_0())
+                    .child(
+                        self.ui
+                            .button("copy-error", "Copy details", false, true)
+                            .flex_none()
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(full.clone()))
+                            })),
+                    ),
+            )
+    }
+
     fn snapshot_header(&self) -> Div {
         let ui = self.ui;
         let entry = self
@@ -86,10 +128,13 @@ impl Manager {
             })
             .when(self.error, |footer| {
                 footer.child(
-                    ui.label(self.status.clone(), 0xF59290, noryx_ui::FONT_SMALL)
-                        .max_h(px(48.))
-                        .overflow_hidden()
-                        .mb_3(),
+                    self.error_panel(
+                        "Snapshot changes need attention",
+                        &self.status,
+                        "Your original snapshot is unchanged.",
+                        cx,
+                    )
+                    .mb_2(),
                 )
             })
             .child(
@@ -162,14 +207,23 @@ impl Manager {
             .items_center()
             .gap_1();
         for &page in Page::tabs() {
+            if self.planner.owner.is_some() {
+                navigation = navigation.child(ui.meta("Rack Studio   /   Designer"));
+                break;
+            }
             if !page.visible() {
                 continue;
             }
             let (id, label, icon) = page.navigation();
-            let item = if layout::compact_navigation(window) {
+            let item = if layout::compact_navigation(window, self.updater.available.is_some()) {
                 ui.navigation_icon(id, icon, self.page == page)
             } else {
-                ui.navigation_item(id, label, icon, self.page == page)
+                ui.navigation_item(id, label, icon, self.page == page).when(
+                    window.viewport_size().width < px(1710.)
+                        || self.updater.available.is_some()
+                            && window.viewport_size().width < px(1900.),
+                    |tab| tab.px_1().gap_1(),
+                )
             };
             navigation =
                 navigation.child(item.debug_selector(move || id.into()).on_click(
@@ -186,6 +240,9 @@ impl Manager {
             .child(navigation)
             .children(self.header_update(window, cx))
             .child(div().flex_1().h_full())
+            .when(self.planner.owner.is_none(), |v| {
+                v.child(self.source_updates(window, cx))
+            })
             .child(
                 div()
                     .h_full()
@@ -266,10 +323,14 @@ impl Manager {
             }))
             .when(self.error, |this| {
                 this.child(
-                    ui.label(self.status.clone(), 0xF59290, FONT_META)
-                        .max_w(px(680.))
-                        .px_4()
-                        .mt_3(),
+                    self.error_panel(
+                        "Could not open snapshot",
+                        &self.status,
+                        "Check the selected snapshot or refresh the savegame list.",
+                        cx,
+                    )
+                    .max_w(px(680.))
+                    .mt_3(),
                 )
             })
             .when(
@@ -349,10 +410,11 @@ impl Manager {
 }
 
 impl Manager {
-    pub(super) fn workspace_page(&self, page: Page, cx: &Context<Self>) -> Div {
+    pub(super) fn workspace_page(&self, page: Page, window: &Window, cx: &Context<Self>) -> Div {
         match page {
             Page::ModManager => self.mod_manager_page(cx),
             Page::Explorer => self.explorer_page(cx),
+            Page::Rack => self.rack_page(window, cx),
             Page::Settings => self.settings_page(cx),
             Page::Sandbox => self.creator_page(cx),
             Page::Scenarios => self.scenario_page(cx),
