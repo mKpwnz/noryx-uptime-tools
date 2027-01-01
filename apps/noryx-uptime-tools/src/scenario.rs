@@ -84,6 +84,14 @@ impl Selection {
     }
 
     pub fn check(&self) -> Result<()> {
+        self.check_packages()?;
+        ensure!(
+            self.lua_allowed || self.scripts().is_empty(),
+            "Confirm the selected Lua packs before creating this run."
+        );
+        Ok(())
+    }
+    pub(crate) fn check_packages(&self) -> Result<()> {
         ensure!(self.enabled.len() <= 128, "Choose at most 128 mods");
         let mut versions = BTreeMap::new();
         let mut index = BTreeMap::new();
@@ -108,10 +116,6 @@ impl Selection {
                 pack.manifest.run_supported(),
                 "{id} has an unsupported package type, runtime or script entry."
             );
-            ensure!(
-                !pack.manifest.uses_lua() || self.lua_allowed,
-                "Confirm the selected Lua packs before creating this run."
-            );
             versions.insert(id.clone(), semver::Version::parse(&pack.manifest.version)?);
             index.insert(id.as_str(), pack);
         }
@@ -132,7 +136,91 @@ impl Selection {
         }
         plan::check_cycles(&versions, &index)
     }
+    pub(crate) fn check_rack_scripts(&self, source: &save::Save) -> Result<()> {
+        let ids = self.scripts();
+        let registered = source
+            .active
+            .iter()
+            .filter(|l| l.kinds.iter().any(|k| k == "script"))
+            .collect::<Vec<_>>();
+        ensure!(
+            registered.len() == ids.len()
+                && registered.iter().all(|l| ids.contains(&l.id.as_str())),
+            "The active scripts differ from this snapshot."
+        );
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let runtime = source
+            .section("mod_runtime")
+            .context("Missing script state. Placement stopped.")?;
+        let entries = save::field(&runtime, "mods")?
+            .as_array()
+            .context("Unsupported script state")?;
+        ensure!(
+            entries.len() == ids.len(),
+            "Unexpected number of saved scripts."
+        );
+        for id in ids {
+            let entry = entries
+                .iter()
+                .find(|m| save::field(m, "id").ok().and_then(rmpv::Value::as_str) == Some(id))
+                .with_context(|| format!("Missing runtime data for {id}."))?;
+            ensure!(
+                save::field(entry, "off")?.is_nil(),
+                "{id} is disabled in this snapshot. Placement cannot restart it."
+            );
+        }
+        Ok(())
+    }
+    pub(crate) fn rack_session(
+        &self,
+        game: &Path,
+        cache: &Path,
+        source: &save::Save,
+        progress: crate::progress::Reporter<'_>,
+    ) -> Result<(tempfile::TempDir, Session, Value)> {
+        self.check_rack_scripts(source)?;
+        ensure!(
+            self.scripts().is_empty() || self.lua_allowed,
+            "Allow the listed snapshot scripts before reviewing this placement."
+        );
+        let p = self.profile_with_progress(game, cache, progress)?;
+        ensure!(
+            p.hashes.len() == source.active.len()
+                && source
+                    .active
+                    .iter()
+                    .all(|l| p.hashes.get(&l.id) == Some(&l.hash)),
+            "Snapshot package hashes do not match"
+        );
+        let scenario = source.section("scenario_id")?;
+        let scenario = scenario.as_str().context("No scenario identifier")?;
+        ensure!(
+            !scenario.is_empty()
+                && scenario
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.:".contains(&c)),
+            "Unsupported scenario identifier"
+        );
+        let work = p.work.path().join("rack");
+        fs::create_dir(&work)?;
+        write_new(&work.join("bootstrap.save"), &source.raw)?;
+        let mut session =
+            Session::profile_with_progress(game, &work, &p.mods, scenario, &p.ids, progress)?;
+        progress("Opening the private snapshot and reading the hardware catalog");
+        let catalog = session.boot_scenario(scenario, Value::Null, 42)?;
+        Ok((p.work, session, catalog))
+    }
     fn profile(&self, game: &Path, cache: &Path) -> Result<Profile> {
+        self.profile_with_progress(game, cache, &|_| {})
+    }
+    fn profile_with_progress(
+        &self,
+        game: &Path,
+        cache: &Path,
+        progress: crate::progress::Reporter<'_>,
+    ) -> Result<Profile> {
         self.check()?;
         fs::create_dir_all(cache)?;
         save::regular_path(cache)?;
@@ -145,6 +233,12 @@ impl Selection {
         let mut versions = BTreeMap::new();
         let mut budget = (32768usize, 2u64 * 1024 * 1024 * 1024);
         for (i, p) in self.packs.iter().filter(|p| self.selected(p)).enumerate() {
+            progress(&format!(
+                "Preparing pack {} of {} · {}",
+                i + 1,
+                self.enabled.len(),
+                p.manifest.id
+            ));
             let sdk = crate::platform::validator(game);
             let validated = packs::validate(&sdk, p)?;
             let target = mods.join(format!("pack-{i}"));

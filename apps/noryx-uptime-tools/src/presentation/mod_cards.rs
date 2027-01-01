@@ -15,7 +15,7 @@ impl Manager {
         let image = self.avatars_enabled.then(|| self.avatars.get(id)).flatten();
         let avatar = if let Some(path) = image {
             img(path.clone())
-                .size(px(44.))
+                .size(px(if ui.islands { 32. } else { 44. }))
                 .object_fit(ObjectFit::Cover)
                 .rounded(px(4.))
                 .with_fallback(move || ui.fallback().into_any_element())
@@ -38,9 +38,16 @@ impl Manager {
         } else if pack.blocked.is_some() {
             ("Unavailable", Tone::Warning)
         } else {
-            ("+ Add", Tone::Primary)
+            ("Add", Tone::Primary)
         };
-        let mut button = ui.action(format!("add-{id}"), state, tone, allowed);
+        let mut button = ui.action(format!("add-{id}"), state, tone, allowed).when(
+            matches!(tone, Tone::Primary),
+            |b| {
+                b.flex_row_reverse()
+                    .gap_2()
+                    .child(noryx_ui::icons::Icon::new(noryx_ui::icons::IconName::Add01).size(16.))
+            },
+        );
         if allowed {
             button =
                 button.on_click(cx.listener(move |this, _, _, cx| this.toggle(id.clone(), cx)));
@@ -85,19 +92,39 @@ impl Manager {
         let mut rows = Vec::new();
         // Most catalogs have one copy per ID. Index those directly, without
         // allocating or walking the complete list on each scroll event.
-        if !copies.is_empty() {
+        let indexed = !copies.is_empty() || !self.mod_query.is_empty();
+        let matches = |pack: &Pack| {
+            self.mod_query.is_empty()
+                || [
+                    &pack.manifest.id,
+                    &pack.manifest.version,
+                    &pretty_id(&pack.manifest.id),
+                    &self.mod_index.origin(pack),
+                ]
+                .iter()
+                .any(|text| text.to_lowercase().contains(&self.mod_query))
+        };
+        if indexed {
             rows.reserve(self.installed.len() + self.alternatives.len());
             for pack in &self.installed {
-                rows.push(Ok(pack));
+                if matches(pack) {
+                    rows.push(Ok(pack));
+                }
                 if let Some(alternatives) = copies.get(pack.manifest.id.as_str()) {
-                    rows.extend(alternatives.iter().copied().map(Err));
+                    rows.extend(
+                        alternatives
+                            .iter()
+                            .copied()
+                            .filter(|&i| matches(&self.alternatives[i]))
+                            .map(Err),
+                    );
                 }
             }
         }
-        let count = if rows.is_empty() {
-            self.installed.len()
-        } else {
+        let count = if indexed {
             rows.len()
+        } else {
+            self.installed.len()
         };
         let mut list = self.installed_window.render(
             "installed-mod-cards",
@@ -148,15 +175,45 @@ impl Manager {
                 }
             },
         );
-        if self.installed.is_empty() {
-            list = list.child(ui.meta("No installed mods found. Check Settings.").p_2());
+        if count == 0 {
+            list = list.child(
+                ui.meta(if self.installed.is_empty() {
+                    "No installed mods found. Check Settings."
+                } else {
+                    "No mods match this filter."
+                })
+                .p_2()
+                .debug_selector(|| "no-installed-matches".into()),
+            );
         }
-        ui.panel(
-            "Installed mods",
-            self.installed.len(),
-            "Available content on this computer",
-            self.scroller(scrollbars::Area::Installed, list, cx),
-        )
+        let title = div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .h(px(32.))
+            .gap_2()
+            .child(
+                ui.label("Installed mods", TEXT, 15.)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
+            )
+            .child(
+                div()
+                    .w(relative(0.45))
+                    .max_w(px(285.))
+                    .child(self.mod_search.clone()),
+            );
+        div()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .min_h_0()
+            .min_w_0()
+            .gap_2()
+            .child(title)
+            .child(self.scroller(scrollbars::Area::Installed, list, cx))
     }
 
     fn registered_card(&self, pack: &save::ActivePack, cx: &Context<Self>) -> Div {
@@ -244,11 +301,26 @@ impl Manager {
         if old.is_empty() && self.additions.is_empty() {
             list = list.child(ui.meta("No mods in this snapshot yet.").p_2());
         }
-        ui.panel(
-            "In this save",
-            old.len() + self.additions.len() - self.removals.len(),
-            "Current registrations and planned changes",
-            self.scroller(scrollbars::Area::Registered, list, cx),
-        )
+        let count = (old.len() + self.additions.len()).saturating_sub(self.removals.len());
+        let title = div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .h(px(32.))
+            .gap_2()
+            .child(
+                ui.label("In this snapshot", TEXT, 15.)
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(ui.label(count.to_string(), MUTED, 12.));
+        div()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .min_h_0()
+            .min_w_0()
+            .gap_2()
+            .child(title)
+            .child(self.scroller(scrollbars::Area::Registered, list, cx))
     }
 }

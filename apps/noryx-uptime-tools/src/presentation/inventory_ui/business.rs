@@ -268,9 +268,15 @@ impl Manager {
             .items_center()
             .gap_3()
             .child(
-                ui.button("record-back", format!("‹  {back}"), false, true)
-                    .debug_selector(|| "record-back".into())
-                    .on_click(cx.listener(|this, _, window, cx| this.back_from_record(window, cx))),
+                ui.icon_button(
+                    "record-back",
+                    noryx_ui::icons::IconName::ArrowLeft01,
+                    back,
+                    false,
+                    true,
+                )
+                .debug_selector(|| "record-back".into())
+                .on_click(cx.listener(|this, _, window, cx| this.back_from_record(window, cx))),
             )
             .child(
                 div().flex_1().min_w_0().child(
@@ -278,7 +284,9 @@ impl Manager {
                         .font_weight(FontWeight::SEMIBOLD),
                 ),
             )
-            .when_some(badge, |h, status| h.child(ui.badge(status, false)));
+            .when_some(badge, |h, status| {
+                h.child(ui.label(status, MUTED, FONT_META))
+            });
         let body = div()
             .track_focus(&state.detail_focus)
             .debug_selector(|| "record-page-content".into())
@@ -295,7 +303,17 @@ impl Manager {
                         TabBar::new(("record-tabs", index))
                             .segmented()
                             .selected_index(tab)
-                            .children(labels.iter().map(|&label| Tab::new().label(label)))
+                            .children(labels.iter().map(|&label| {
+                                use noryx_ui::icons::{Icon, IconName};
+                                let glyph = match label {
+                                    "Overview" => IconName::DashboardSquare01,
+                                    "Workloads" => IconName::Layers01,
+                                    "Resources & placement" => IconName::Server,
+                                    "Settings & contract" => IconName::Settings02,
+                                    _ => IconName::InformationCircle,
+                                };
+                                Tab::new().prefix(Icon::new(glyph).size(15.)).label(label)
+                            }))
                             .on_click(cx.listener(|this, selected, window, cx| {
                                 if this.editor.beta.detail_tab != *selected {
                                     this.editor.beta.detail_tab = *selected;
@@ -376,11 +394,17 @@ impl Manager {
                     .items_center()
                     .gap_3()
                     .child(
-                        ui.button("back-to-device", "‹  Device settings", false, true)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.editor.beta.part_detail = None;
-                                this.reset_detail_view(window, cx);
-                            })),
+                        ui.icon_button(
+                            "back-to-device",
+                            noryx_ui::icons::IconName::ArrowLeft01,
+                            "Device settings",
+                            false,
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.editor.beta.part_detail = None;
+                            this.reset_detail_view(window, cx);
+                        })),
                     )
                     .child(
                         ui.label(self.record_display_name(record, parent), TEXT, FONT_BODY)

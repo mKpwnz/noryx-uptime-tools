@@ -140,13 +140,67 @@ pub struct Model {
     pub id: String,
     pub name: String,
     pub category: &'static str,
+    pub units: Option<u8>,
     pub description: String,
+    pub price_units: Option<i64>,
     pub specs: Vec<(&'static str, String)>,
     pub path: Option<PathBuf>,
     pub chassis: Option<studio::Chassis>,
     product_preview: Option<references::Preview<'static>>,
     search: String,
 }
+/// Quoted in the save's fixed point units. A pack price is never a single unit price.
+pub(crate) fn unit_price(row: &Value) -> Option<i64> {
+    let dollars = |v: &Value| {
+        v.as_f64()
+            .filter(|v| v.is_finite() && *v > 0. && *v <= 1e9)
+            .map(|v| (v * crate::editor::UNITS as f64).round() as i64)
+    };
+    let count = if !row["pack_units"].is_null() {
+        row["pack_units"].as_i64()?
+    } else if !row["pack_size"].is_null() {
+        row["pack_size"].as_i64()?
+    } else {
+        1
+    };
+    let total = if !row["capex_dollars"].is_null() {
+        dollars(&row["capex_dollars"])?
+    } else if !row["pack_capex"].is_null() {
+        row["pack_capex"].as_i64()?
+    } else {
+        row["capex"].as_i64()?
+    };
+    if count <= 0 || total <= 0 || total % count != 0 {
+        return None;
+    }
+    let unit = total / count;
+    if !row["unit_capex_dollars"].is_null() && dollars(&row["unit_capex_dollars"])? != unit {
+        return None;
+    }
+    Some(unit)
+}
+
+#[test]
+fn rack_unit_prices() {
+    use serde_json::json;
+    let usd = crate::editor::UNITS;
+    assert_eq!(
+        unit_price(&json!({"pack_units":5,"capex_dollars":25.0,"unit_capex_dollars":5.0})),
+        Some(5 * usd)
+    );
+    assert_eq!(
+        unit_price(&json!({"pack_size":5,"pack_capex":120*usd})),
+        Some(24 * usd)
+    );
+    for data in [
+        json!({"pack_units":0,"capex_dollars":25}),
+        json!({"pack_size":5,"pack_capex":11}),
+        json!({"pack_units":5,"capex_dollars":25,"unit_capex_dollars":4}),
+    ] {
+        assert_eq!(unit_price(&data), None);
+    }
+}
+
 impl Model {
     pub fn preview(&self) -> Option<references::Preview<'_>> {
         self.product_preview.or_else(|| {
@@ -166,7 +220,11 @@ impl Model {
     fn parse(row: &Value, category: &'static str, root: &Path) -> Result<Self> {
         Self::from_row(row, category, Some(root))
     }
-    fn from_row(row: &Value, category: &'static str, root: Option<&Path>) -> Result<Self> {
+    pub(crate) fn from_row(
+        row: &Value,
+        category: &'static str,
+        root: Option<&Path>,
+    ) -> Result<Self> {
         let id = row["id"].as_str().context("Missing hardware ID")?;
         ensure!(
             !id.is_empty()
@@ -264,6 +322,21 @@ impl Model {
         let search = format!("{id} {name} {category} {description} {specs:?}").to_lowercase();
         Ok(Self {
             id: id.to_owned(),
+            price_units: unit_price(row),
+            units: ["capacity_u", "rack_units", "u_size"]
+                .into_iter()
+                .find_map(|k| row[k].as_u64().and_then(|u| u8::try_from(u).ok()))
+                .or_else(|| match (category, row["model"].as_str()?) {
+                    ("Blanking panel", "BP_Blank_1U")
+                    | ("Cable manager", "HCM_Finger_1U" | "HCM_Ring_1U" | "HBB_Brush_1U") => {
+                        Some(1)
+                    }
+                    ("Blanking panel", "BP_Blank_2U") | ("Cable manager", "HCM_Hinged_2U") => {
+                        Some(2)
+                    }
+                    ("Blanking panel", "BP_Blank_4U") => Some(4),
+                    _ => None,
+                }),
             name,
             category,
             description,
@@ -306,6 +379,9 @@ impl Package {
         for (key, category) in [
             ("hosts", "Server"),
             ("switches", "Switch"),
+            ("patch_panels", "Patch panel"),
+            ("appliances", "Appliance"),
+            ("gateway_skus", "Gateway"),
             ("cable_managers", "Cable manager"),
         ] {
             let file = package

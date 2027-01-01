@@ -188,41 +188,24 @@ impl Manager {
     pub(super) fn placement(&self, service: editor_ui::Service, cx: &Context<Self>) -> Div {
         let ui = self.ui;
         let state = &self.editor.beta;
-        let mut panel = ui.island().p_4().mb_2().flex().flex_col().gap_2().child(
-            ui.label("Control-plane placement", TEXT, FONT_SECTION)
-                .font_weight(FontWeight::SEMIBOLD),
+        let mut panel = div().flex().flex_col().gap(px(3.)).child(
+            ui.label("Control-plane placement", TEXT, 15.)
+                .font_weight(FontWeight::SEMIBOLD)
+                .mb_2(),
         );
         let Some(p) = state.analysis.placements.get(&service.record_id()) else {
             return panel.child(ui.meta("No placement recorded for this service. A configured target does not confirm capacity."));
         };
         let (racks, zones) = p.spread();
-        let tone = if !p.complete {
-            BadgeVariant::Neutral
-        } else if p.shared() {
-            BadgeVariant::Warning
-        } else {
-            BadgeVariant::Accent
-        };
         let label = if !p.complete {
-            "INCOMPLETE"
+            "Incomplete"
         } else if racks < p.hosts.len() {
-            "SHARED RACK"
+            "Shared rack"
         } else if zones < p.hosts.len() {
-            "SHARED ZONE"
+            "Shared zone"
         } else {
-            "RECORDED"
+            "Recorded"
         };
-        panel = panel.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(ui.badge(label, false).variant(tone))
-                .child(ui.meta(format!(
-                    "Known hosts: {}   ·   Racks: {racks}   ·   Zones: {zones}",
-                    p.hosts.len()
-                ))),
-        );
         for &(host, rack, zone, unit) in &p.hosts {
             let pos = |n: Option<u64>| n.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
             let key = format!("pool:{host}");
@@ -237,31 +220,48 @@ impl Manager {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .p_2()
+                    .px_3()
+                    .min_h(px(54.))
                     .rounded(px(4.))
-                    .bg(ui.rgb(SURFACE))
-                    .child(ui.meta(format!(
-                        "AZ {}   /   Rack {}   /   U{}",
-                        pos(zone),
-                        pos(rack),
-                        pos(unit)
-                    )))
+                    .bg(ui.rgb(if ui.dark { 0x20242c } else { SURFACE }))
                     .child(
-                        ui.label(
-                            record.map_or_else(|| format!("Host {host}"), |(_, r)| r.title.clone()),
-                            TEXT,
-                            FONT_BODY,
-                        )
-                        .flex_1()
-                        .min_w_0(),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                ui.label(
+                                    record.map_or_else(
+                                        || format!("Host {host}"),
+                                        |(_, r)| r.title.clone(),
+                                    ),
+                                    TEXT,
+                                    14.,
+                                )
+                                .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(ui.meta(format!(
+                                "Rack {} / U{} · AZ {}",
+                                pos(rack),
+                                pos(unit),
+                                pos(zone)
+                            ))),
                     )
+                    .child(ui.label(
+                        label,
+                        if p.complete && !p.shared() {
+                            0x2ccc88
+                        } else {
+                            0xffb54a
+                        },
+                        12.,
+                    ))
                     .when_some(record, |row, (i, _)| {
                         row.child(
-                            ui.button_variant(
+                            ui.icon_button(
                                 ("inspect-host", i),
+                                noryx_ui::icons::IconName::Server,
                                 "Inspect",
-                                noryx_ui::ButtonVariant::Secondary,
-                                noryx_ui::ControlSize::XSmall,
+                                false,
                                 true,
                             )
                             .on_click(cx.listener(

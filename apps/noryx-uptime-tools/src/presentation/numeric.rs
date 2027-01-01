@@ -139,7 +139,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod regression {
     use crate::{
         presentation::{Manager, beta_ui, editor_ui, theme},
@@ -150,12 +150,15 @@ mod regression {
     #[gpui::test]
     fn numeric_record_input_rejects_text_steps_and_only_stages_on_save(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|window, cx| {
-            Manager::with_preferences(
+            let mut manager = Manager::with_preferences(
                 window,
                 cx,
                 WindowAppearance::Dark,
                 theme::Preferences::default(),
-            )
+            );
+            manager.applied_caption =
+                Some(manager.preferences.appearance.dark(window.appearance()));
+            manager
         });
         let index = view.update(cx, |this, cx| {
             this.selected_save = Some("synthetic.save".into());

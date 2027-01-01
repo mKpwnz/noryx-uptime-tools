@@ -201,7 +201,12 @@ where
     }
 
     /// Width measured from this table's own viewport, excluding consumer assumptions.
-    pub fn viewport_width(&self) -> Pixels { self.bounds.size.width }
+    fn vertical_gutter(&self) -> Pixels {
+    if self.options.stripe && self.options.scrollbar_visible.right && self.vertical_scroll_handle.0.borrow().base_handle.max_offset().height > px(0.5) {
+        Scrollbar::width()
+    } else { px(0.) }
+}
+pub fn viewport_width(&self) -> Pixels { (self.bounds.size.width-self.vertical_gutter()).max(px(0.)) }
 
     /// Update one column width without discarding the measured bounds of other columns.
     pub fn set_column_width(&mut self, index: usize, width: Pixels, cx: &mut Context<Self>) -> bool {
@@ -540,7 +545,14 @@ where
             }
         }
 
+        let selected = self.selected_row.and_then(|index| self.delegate().row_identity(index));
         self.delegate_mut().perform_sort(col_ix, sort, window, cx);
+        if let Some(identity) = selected {
+            match self.delegate().index_for_identity(identity) {
+                Some(index) => self.set_selected_row(index, cx),
+                None => self.clear_selection(cx),
+            }
+        }
 
         cx.notify();
     }
@@ -632,8 +644,8 @@ where
             .overflow_hidden()
             .whitespace_nowrap()
             .table_cell_size(self.options.size)
-            .border_r_1()
-            .border_color(cx.theme().border)
+.when(self.options.stripe && col_ix+1<self.col_groups.len(),|cell|cell.border_r_1().border_color(gpui::rgba(0xffffff10)))
+.when(!self.options.stripe, |cell| cell.border_r_1().border_color(cx.theme().border))
             .map(|this| match col_padding {
                 Some(padding) => this
                     .pl(padding.left)
@@ -696,10 +708,10 @@ where
             .items_center()
             .child(
                 div()
-                    .h_full()
-                    .justify_center()
-                    .bg(cx.theme().table_row_border)
-                    .group_hover(group_id, |this| this.bg(cx.theme().border).h_full())
+.h(px(20.))
+.justify_center()
+.bg(if self.options.stripe {cx.theme().border}else{cx.theme().table_row_border})
+.group_hover(group_id, |this| this.bg(cx.theme().border).h_full())
                     .w(px(1.)),
             )
             .on_drag_move(
@@ -783,13 +795,15 @@ where
         Some(
             div()
                 .id(("icon-sort", col_ix))
+                .debug_selector(move || format!("table-sort-{col_ix}"))
+                .cursor_pointer()
                 .p(px(2.))
                 .rounded(cx.theme().radius / 2.)
                 .map(|this| match is_on {
                     true => this,
                     false => this.opacity(0.5),
                 })
-                .hover(|this| this.bg(cx.theme().secondary).opacity(7.))
+                .hover(|this| this.bg(cx.theme().secondary).opacity(1.))
                 .active(|this| this.bg(cx.theme().secondary_active).opacity(1.))
                 .on_click(
                     cx.listener(move |table, _, window, cx| table.perform_sort(col_ix, window, cx)),
@@ -903,11 +917,11 @@ where
         header
             .h_flex()
             .w_full()
-            .h(self.options.size.table_row_height())
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .text_color(cx.theme().table_head_foreground)
+.h(if self.options.stripe {px(32.)}else{self.options.size.table_row_height()})
+.flex_shrink_0()
+.when(self.options.stripe, |h| h.rounded(px(4.)).overflow_hidden())
+.when(!self.options.stripe, |h| h.border_b_1().border_color(cx.theme().border))
+.text_color(cx.theme().table_head_foreground)
             .refine_style(&style)
             .when(left_columns_count > 0, |this| {
                 let view = view.clone();
@@ -957,7 +971,7 @@ where
                     .overflow_scroll()
                     .relative()
                     .track_scroll(&horizontal_scroll_handle)
-                    .bg(cx.theme().table_head)
+                    .bg(cx.theme().table_head).when(self.options.stripe, |h| h.rounded(px(4.)))
                     .child(
                         h_flex()
                             .relative()
@@ -1004,7 +1018,8 @@ where
             tr.h_flex()
                 .w_full()
                 .h(row_height)
-                .when(need_render_border, |this| {
+                .when(self.options.stripe, |row| row.rounded(px(4.)))
+                .when(need_render_border && !self.options.stripe, |this| {
                     this.border_b_1().border_color(cx.theme().table_row_border)
                 })
                 .when(is_stripe_row, |this| this.bg(cx.theme().table_even))
@@ -1100,7 +1115,7 @@ where
                 // Row selected style
                 .when_some(self.selected_row, |this, _| {
                     this.when(
-                        is_selected && self.selection_state == SelectionState::Row,
+!self.options.stripe && is_selected && self.selection_state == SelectionState::Row,
                         |this| {
                             this.border_color(gpui::transparent_white()).child(
                                 div()
@@ -1228,11 +1243,12 @@ where
             div()
                 .occlude()
                 .absolute()
-                .top(self.options.size.table_row_height())
-                .right_0()
+.top(if self.options.stripe {px(32.)} else {self.options.size.table_row_height()})
+            .right_0()
                 .bottom_0()
                 .w(Scrollbar::width())
-                .child(Scrollbar::vertical(&self.vertical_scroll_handle).max_fps(60)),
+                .child(Scrollbar::vertical(&self.vertical_scroll_handle).max_fps(60)
+                    .when(self.options.stripe, |bar| bar.scrollbar_show(crate::scroll::ScrollbarShow::Always))),
         )
     }
 
@@ -1319,8 +1335,9 @@ where
             None
         };
 
+        let prior_gutter=self.vertical_gutter();
         let inner_table = v_flex()
-            .id("table-inner")
+            .id("table-inner").pr(self.vertical_gutter())
             .size_full()
             .overflow_hidden()
             .child(self.render_table_header(left_columns_count, window, cx))
@@ -1435,7 +1452,7 @@ where
                     let state = cx.entity();
                     move |bounds, window, cx| {
                         let changed=state.update(cx,|state,_| {
-                            let changed=(state.bounds.size.width-bounds.size.width).abs()>px(0.5);
+                            let changed=(state.bounds.size.width-bounds.size.width).abs()>px(0.5) || prior_gutter!=state.vertical_gutter();
                             state.bounds=bounds;
                             changed
                         });

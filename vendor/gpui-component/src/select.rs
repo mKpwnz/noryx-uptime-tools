@@ -208,6 +208,7 @@ where
             let checked = self.state.read_with(cx, |state, _| state.final_selected_index == Some(ix)).unwrap_or(false);
             let list_item = SelectListItem::new(ix.row)
                 .checked(checked)
+                .islands(self.state.read_with(cx, |state, _| state.options.islands).unwrap_or(false))
                 .selected(selected)
                 .with_size(size)
                 .child(div().whitespace_nowrap().child(item.render(window, cx)));
@@ -310,6 +311,7 @@ pub enum SelectEvent<D: SelectDelegate + 'static> {
 }
 
 struct SelectOptions {
+    islands: bool,
     style: StyleRefinement,
     size: Size,
     icon: Option<Icon>,
@@ -326,6 +328,7 @@ struct SelectOptions {
 impl Default for SelectOptions {
     fn default() -> Self {
         Self {
+            islands: false,
             style: StyleRefinement::default(),
             size: Size::default(),
             icon: None,
@@ -807,7 +810,7 @@ where
         let bounds = self.bounds;
         let allow_open = !(self.open || self.options.disabled);
         let outline_visible = self.open || is_focused && !self.options.disabled;
-        let popup_radius = cx.theme().radius.min(px(8.));
+        let popup_radius = if self.options.islands { px(6.) } else { cx.theme().radius.min(px(8.)) };
         self.list
             .update(cx, |list, cx| list.set_searchable(searchable, cx));
 
@@ -840,7 +843,16 @@ where
                     .input_size(self.options.size)
                     .input_text_size(self.options.size)
                     .refine_style(&self.options.style)
-                    .when(outline_visible, |this| this.focused_border(cx))
+                    .when(!self.options.disabled, |this| this.cursor_pointer())
+                    .when(outline_visible && !self.options.islands, |this| this.focused_border(cx))
+                    .when(self.options.islands && !self.options.disabled, |this| {
+                        let ring = cx.theme().ring;
+                        this.when(outline_visible, |input| input.border_color(ring))
+                            .hover(move |style| style.border_color(ring))
+                    })
+                    .when(self.options.islands && self.options.disabled && cx.theme().is_dark(), |this| {
+                        this.bg(gpui::rgb(0x12151a)).border_color(gpui::rgb(0x303640))
+                    })
                     .when(allow_open, |this| {
                         this.on_click(cx.listener(Self::toggle_menu))
                     })
@@ -907,7 +919,7 @@ where
                                     v_flex()
                                         .occlude()
                                         .mt_1p5()
-                                        .bg(cx.theme().background)
+                                        .bg(if self.options.islands { cx.theme().popover } else { cx.theme().background })
                                         .border_1()
                                         .border_color(cx.theme().border)
                                         .rounded(popup_radius)
@@ -952,6 +964,11 @@ where
     }
 
     /// Set the width of the dropdown menu, default: Length::Auto
+    pub fn islands(mut self, enabled: bool) -> Self {
+        self.options.islands = enabled;
+        self
+    }
+
     pub fn menu_width(mut self, width: impl Into<Length>) -> Self {
         self.options.menu_width = width.into();
         self
@@ -1073,6 +1090,7 @@ where
 
 #[derive(IntoElement)]
 struct SelectListItem {
+    islands: bool,
     checked: bool,
     id: ElementId,
     size: Size,
@@ -1083,6 +1101,11 @@ struct SelectListItem {
 }
 
 impl SelectListItem {
+    fn islands(mut self, value: bool) -> Self {
+        self.islands = value;
+        self
+    }
+
     fn checked(mut self, checked: bool) -> Self {
         self.checked = checked;
         self
@@ -1090,6 +1113,7 @@ impl SelectListItem {
     pub fn new(ix: usize) -> Self {
         Self {
             checked: false,
+            islands: false,
             id: ("select-item", ix).into(),
             size: Size::default(),
             style: StyleRefinement::default(),
@@ -1139,7 +1163,13 @@ impl Styled for SelectListItem {
 
 impl RenderOnce for SelectListItem {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let hover = cx.theme().secondary_hover;
+        let hover = if self.islands && self.checked {
+            cx.theme().accent
+        } else if self.islands {
+            cx.theme().table_hover
+        } else {
+            cx.theme().secondary_hover
+        };
         let base = if self.selected || self.checked {
             hover
         } else {
@@ -1148,6 +1178,7 @@ impl RenderOnce for SelectListItem {
         let enabled = !self.disabled;
         h_flex()
             .id(self.id)
+            .when(self.checked, |row| row.debug_selector(|| "noryx-catalog-select-checked".into()))
             .relative()
             .gap_x_1()
             .py_1()
@@ -1155,19 +1186,25 @@ impl RenderOnce for SelectListItem {
             .rounded(cx.theme().radius)
             .text_base()
             .line_height(px(20.))
-            .text_color(cx.theme().foreground)
+            .text_color(if self.islands && self.checked {
+                cx.theme().accent_foreground
+            } else {
+                cx.theme().foreground
+            })
             .relative()
             .items_center()
             .justify_between()
             .input_text_size(self.size)
             .list_size(self.size)
             .h(gpui::px(match self.size {
+                _ if self.islands => 32.,
                 Size::Small => 24.,
                 Size::Large => 30.,
                 _ => 26.,
             }))
             .py_0()
             .refine_style(&self.style)
+            .when(enabled, |this| this.cursor_pointer())
             .when(self.disabled, |this| {
                 this.text_color(cx.theme().muted_foreground)
             })
@@ -1177,15 +1214,16 @@ impl RenderOnce for SelectListItem {
                     .items_center()
                     .justify_between()
                     .gap_x_2()
-                    .child(div().size(px(16.)).flex_shrink_0().when(self.checked, |slot| {
-                        slot.debug_selector(|| "noryx-catalog-select-checked".into())
-                            .child(Icon::new(IconName::Check).size_4())
-                    }))
+                    .when(!self.islands, |row| {
+                        row.child(div().size(px(16.)).flex_shrink_0().when(self.checked, |slot| {
+                            slot.child(Icon::new(IconName::Check).size_4())
+                        }))
+                    })
                     .child(div().w_full().flex().items_center().children(self.children)),
             )
             .map(|surface| {
                 gpui::div()
-                    .pb(gpui::px(2.))
+                    .pb(gpui::px(if self.islands { 0. } else { 2. }))
                     .child(crate::animation::option_hover(
                         surface, base, hover, enabled, false, cx,
                     ))

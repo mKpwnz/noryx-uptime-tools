@@ -175,9 +175,65 @@ impl Manager {
             self.creator.invalidate();
             self.discovery.game = Some(path);
             self.discovery.sdk = Some(sdk);
-        } else if !self.discovery.mods.contains(&path) {
+        } else {
+            ensure!(
+                !self.known_root(&path),
+                "This mod location is already listed."
+            );
+            let mut next = self.preferences.clone();
+            ensure!(
+                self.discovery.mods.len() < 16,
+                "At most 16 mod locations can be scanned."
+            );
+            next.custom_mod_locations.push(path.clone());
+            next.save()?;
+            self.preferences = next;
             self.discovery.mods.push(path);
         }
+        self.locations_changed(cx);
+        Ok(())
+    }
+
+    fn known_root(&self, path: &std::path::Path) -> bool {
+        self.discovery
+            .mods
+            .iter()
+            .any(|root| root == path || root.canonicalize().is_ok_and(|resolved| resolved == path))
+    }
+
+    pub(super) fn restore_custom_roots(&mut self) {
+        for path in self.preferences.custom_mod_locations.iter().take(16) {
+            if path.is_absolute() && !self.known_root(path) {
+                self.discovery.mods.push(path.clone());
+            }
+        }
+    }
+
+    pub(super) fn remove_mod_location(
+        &mut self,
+        path: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        ensure!(
+            !self.is_busy() && !self.has_editor_changes(),
+            "Save or undo pending changes before changing folders."
+        );
+        let mut next = self.preferences.clone();
+        ensure!(
+            next.custom_mod_locations.iter().any(|p| p == path),
+            "This location is detected automatically."
+        );
+        next.custom_mod_locations.retain(|p| p != path);
+        next.save()?;
+        self.preferences = next;
+        if !self.discovery.mod_candidates.iter().any(|p| p == path) {
+            self.discovery.mods.retain(|p| p != path);
+        }
+        self.locations_changed(cx);
+        Ok(())
+    }
+
+    fn locations_changed(&mut self, cx: &mut Context<Self>) {
         self.start_index(cx);
         self.plan = None;
         self.status = "Folder selection updated.".into();
@@ -188,7 +244,7 @@ impl Manager {
         {
             self.select(path, cx);
         }
-        Ok(())
+        cx.notify();
     }
 
     fn picker_rows(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -258,8 +314,14 @@ impl Manager {
                     )
                     .child(div().flex_1().min_w_0().child(picker.input.clone()))
                     .child(
-                        ui.button("folder-go", "Open", false, !picker.busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.browse_picker_input(cx))),
+                        ui.icon_button(
+                            "folder-go",
+                            noryx_ui::icons::IconName::FolderOpen,
+                            "Open",
+                            false,
+                            !picker.busy,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.browse_picker_input(cx))),
                     ),
             )
             .child(
@@ -288,10 +350,16 @@ impl Manager {
                             })),
                     )
                     .child(
-                        ui.button("folder-confirm", "Use this folder", true, !picker.busy)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.confirm_picker(window, cx)),
-                            ),
+                        ui.icon_button(
+                            "folder-confirm",
+                            noryx_ui::icons::IconName::Folder01,
+                            "Use this folder",
+                            true,
+                            !picker.busy,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.confirm_picker(window, cx)),
+                        ),
                     ),
             );
         Some(

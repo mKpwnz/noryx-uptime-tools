@@ -24,6 +24,14 @@ const FAMILIES: &[(&str, &str)] = &[
 ];
 
 pub(super) fn stats(row: &Value, specs: &mut Vec<(&'static str, String)>) {
+    if row["capex_dollars"].is_null()
+        && let Some(price) = row["capex"].as_i64().filter(|v| *v > 0)
+    {
+        specs.push((
+            "Price",
+            format!("{} USD", crate::editor::display_amount(price)),
+        ));
+    }
     for (field, label, unit) in [
         ("model", "Base model", ""),
         ("model_sku", "Model SKU", ""),
@@ -126,15 +134,35 @@ fn base_chassis(game: &Path, work: &Path, models: &mut Vec<Model>) -> Result<()>
     Ok(())
 }
 
-fn starter_devices(game: &Path, work: &Path, models: &mut Vec<Model>) -> Result<()> {
-    let options = crate::sandbox::options(game, work, &|_| {})?;
-    for (i, edd) in options.edds.iter().enumerate() {
-        let row = serde_json::json!({"id":format!("edd-{i}"),"name":edd.name,"rack_units":edd.rack_units,
-            "chassis_depth_m":edd.chassis_depth_m,"port_summary":format!("{} × {}G WAN",edd.wan_ports,edd.max_gbps),
-            "description":format!("Starting line · {} ({} Gb/s)",edd.starting_line,edd.starting_gbps)});
+// EDD front panels are installation assets. No game world or starter template
+// is needed to choose a model, and a model does not imply a purchasable line.
+fn starter_devices(game: &Path, models: &mut Vec<Model>) -> Result<()> {
+    use super::{
+        references::{Preview, edd},
+        studio::Mesh,
+    };
+    for (ports, speed, height) in [
+        (1, 1, 1),
+        (2, 1, 1),
+        (2, 10, 1),
+        (4, 25, 1),
+        (4, 200, 1),
+        (4, 200, 3),
+    ] {
+        let preview = if height == 3 {
+            Preview::Render("edd_4x200g_3u")
+        } else {
+            edd(ports, speed).context("Unknown EDD")?
+        };
+        if !Mesh::installed(game, preview) {
+            continue;
+        }
+        let row = serde_json::json!({"id":format!("edd-{ports}x{speed}g-{height}u"),
+            "name":format!("{ports}×{speed}G EDD · {height}U"),"rack_units":height,
+            "port_summary":format!("{ports} × {speed}G WAN"),
+            "description":"Vanilla rack model. Line availability depends on the scenario."});
         let mut model = Model::from_row(&row, "EDD", None)?;
-        model.id = edd.name.clone();
-        model.product_preview = super::references::edd(edd.wan_ports, edd.max_gbps);
+        model.product_preview = Some(preview);
         models.push(model);
     }
     Ok(())
@@ -202,8 +230,19 @@ pub fn read(game: &Path, cache: &Path) -> Result<Package> {
     if let Err(error) = base_chassis(game, dir.path(), &mut models) {
         warnings.push(format!("Additional base chassis unavailable: {error}"));
     }
-    if let Err(error) = starter_devices(game, dir.path(), &mut models) {
+    if let Err(error) = starter_devices(game, &mut models) {
         warnings.push(format!("Starting devices unavailable: {error}"));
+    }
+    // The carrier panel comes preinstalled in Campus and is absent from the store.
+    let panel = super::references::Preview::Render("mpo_plate_tray_1u6");
+    if !models.iter().any(|m| m.preview() == Some(panel))
+        && super::studio::Mesh::installed(game, panel)
+    {
+        let row = serde_json::json!({"id":"mpo_plate_tray_1u6","name":"MPO-P6","u_size":1,
+            "port_summary":"36 MPO through ports","description":"Campus uplink panel with six MPO adapter plates."});
+        let mut m = Model::from_row(&row, "Patch panel", None)?;
+        m.product_preview = Some(panel);
+        models.push(m);
     }
     super::references::disambiguate(&mut models);
     models.sort_by_key(|m| m.category);

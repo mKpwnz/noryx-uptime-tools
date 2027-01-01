@@ -95,9 +95,62 @@ fn receive(
     }
 }
 
+// The server can load a world and several mod packs before the protocol banner.
+// Read only new bytes, retaining a short overlap for split announcements.
+fn wait_for_protocol(
+    mut log: impl Read,
+    timeout: Duration,
+    progress: crate::progress::Reporter<'_>,
+    mut check_runner: impl FnMut() -> Result<()>,
+) -> Result<u64> {
+    let started = Instant::now();
+    let mut previous = None;
+    let mut buffer = [0u8; 8192];
+    let mut pending = 0;
+    const PREFIX: &[u8] = b"proto v";
+    loop {
+        check_runner()?;
+        let elapsed = started.elapsed();
+        ensure!(
+            elapsed < timeout,
+            "Uptime did not finish starting within {} seconds. Check that the installed runner supports this snapshot and its mods, then retry.",
+            timeout.as_secs()
+        );
+        if previous != Some(elapsed.as_secs()) {
+            previous = Some(elapsed.as_secs());
+            progress(&format!(
+                "Waiting for the Uptime runner to start · {} s / {} s",
+                elapsed.as_secs(),
+                timeout.as_secs()
+            ));
+        }
+        let count = log.read(&mut buffer[pending..])?;
+        if count == 0 {
+            thread::sleep(Duration::from_millis(50).min(timeout.saturating_sub(elapsed)));
+            continue;
+        }
+        let len = pending + count;
+        let bytes = &buffer[..len];
+        for (i, prefix) in bytes.windows(PREFIX.len()).enumerate() {
+            if prefix != PREFIX {
+                continue;
+            }
+            let rest = &bytes[i + PREFIX.len()..];
+            let digits = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+            if digits > 0 && rest.get(digits) == Some(&b')') {
+                return std::str::from_utf8(&rest[..digits])?
+                    .parse::<u64>()
+                    .context("Invalid Uptime protocol number");
+            }
+        }
+        pending = len.min(32);
+        buffer.copy_within(len - pending..len, 0);
+    }
+}
+
 impl Session {
     pub fn start(game: &Path, work: &Path) -> Result<Self> {
-        Self::launch(game, work, None)
+        Self::launch(game, work, None, &|_| {})
     }
 
     pub fn profile(
@@ -107,10 +160,26 @@ impl Session {
         scenario: &str,
         pack: &str,
     ) -> Result<Self> {
-        Self::launch(game, work, Some((mods, scenario, pack)))
+        Self::profile_with_progress(game, work, mods, scenario, pack, &|_| {})
     }
 
-    fn launch(game: &Path, work: &Path, profile: Option<(&Path, &str, &str)>) -> Result<Self> {
+    pub fn profile_with_progress(
+        game: &Path,
+        work: &Path,
+        mods: &Path,
+        scenario: &str,
+        pack: &str,
+        progress: crate::progress::Reporter<'_>,
+    ) -> Result<Self> {
+        Self::launch(game, work, Some((mods, scenario, pack)), progress)
+    }
+
+    fn launch(
+        game: &Path,
+        work: &Path,
+        profile: Option<(&Path, &str, &str)>,
+        progress: crate::progress::Reporter<'_>,
+    ) -> Result<Self> {
         let executable = crate::platform::runner(game);
         crate::save::regular_path(&executable)?;
         fs::create_dir_all(work.join("appdata"))?;
@@ -169,24 +238,21 @@ impl Session {
             protocol: 0,
             host_token,
         };
-        for _ in 0..80 {
-            let text = fs::read_to_string(&log).unwrap_or_default();
-            if let Some(value) = text
-                .split("proto v")
-                .nth(1)
-                .and_then(|value| value.split(')').next())
-                .and_then(|value| value.parse::<u64>().ok())
-            {
-                session.protocol = value;
-                return Ok(session);
-            }
-            ensure!(
-                session.child.try_wait()?.is_none(),
-                "SDK runner exited: {text}"
-            );
-            thread::sleep(Duration::from_millis(25));
-        }
-        anyhow::bail!("SDK runner did not announce its protocol version")
+        let timeout = Duration::from_secs(if profile.is_some() { 90 } else { 30 });
+        session.protocol = wait_for_protocol(
+            fs::File::open(log).context("Cannot read the Uptime startup log")?,
+            timeout,
+            progress,
+            || {
+                if let Some(status) = session.child.try_wait()? {
+                    anyhow::bail!(
+                        "Uptime runner stopped during startup ({status}). Check the installed game version and required mods."
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        Ok(session)
     }
 
     pub fn boot(&mut self, overrides: Value, seed: u64) -> Result<Value> {
@@ -275,6 +341,51 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_runner_banner_is_read_across_writes() -> Result<()> {
+        use std::cell::RefCell;
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("startup.log");
+        let mut writer = fs::File::create(&path)?;
+        writer.write_all(&[0xff; 9000])?;
+        writer.write_all(b"runner (proto v1")?;
+        let elapsed = Instant::now();
+        let notices = RefCell::new(Vec::new());
+        let mut sent = false;
+        let version = wait_for_protocol(
+            fs::File::open(path)?,
+            Duration::from_secs(8),
+            &|msg| notices.borrow_mut().push(msg.to_string()),
+            || {
+                if !sent && elapsed.elapsed() >= Duration::from_millis(2150) {
+                    writer.write_all(b"23)\n")?;
+                    sent = true;
+                }
+                Ok(())
+            },
+        )?;
+        assert_eq!(version, 123);
+        assert!(sent && notices.borrow().len() >= 3);
+        Ok(())
+    }
+
+    #[test]
+    fn runner_banner_failures_are_distinct() {
+        let missing = wait_for_protocol(
+            &b"bad (proto v7x)"[..],
+            Duration::from_millis(60),
+            &|_| {},
+            || Ok(()),
+        )
+        .unwrap_err();
+        assert!(missing.to_string().contains("did not finish"));
+        let exited = wait_for_protocol(std::io::empty(), Duration::from_secs(30), &|_| {}, || {
+            anyhow::bail!("runner stopped")
+        })
+        .unwrap_err();
+        assert_eq!(exited.to_string(), "runner stopped");
+    }
 
     #[test]
     fn reader_rejects_unsupported_or_oversized_frames_before_payload_allocation() {

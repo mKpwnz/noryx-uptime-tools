@@ -18,7 +18,7 @@ impl Theme {
         motion::background(
             div()
                 .id(id)
-                .h(px(26.))
+                .h(px(32.))
                 .w_full()
                 .px_2()
                 .rounded(px(CONTROL_RADIUS))
@@ -97,7 +97,8 @@ impl Theme {
                 .justify_between()
                 .opacity(if enabled { 1. } else { 0.65 })
                 .when(enabled, |element| element.cursor_pointer())
-                .child(self.label(label, TEXT, size.font()))
+                .gap_2()
+                .child(self.label(label, TEXT, 14.).flex_1().min_w_0().truncate())
                 .child(
                     svg()
                         .path("chevron-down.svg")
@@ -105,7 +106,13 @@ impl Theme {
                         .text_color(self.rgb(MUTED)),
                 ),
             self.rgb(if open { ACCENT } else { BORDER }),
-            self.rgb(if enabled { ACCENT } else { BORDER }),
+            self.rgb(if open {
+                ACCENT
+            } else if enabled {
+                0x535566
+            } else {
+                BORDER
+            }),
         )
         .enabled(enabled)
     }

@@ -44,13 +44,7 @@ impl Ui {
 impl Manager {
     pub(super) fn window_controls(&self, maximized: bool, cx: &Context<Self>) -> Div {
         let ui = self.ui;
-        let mut controls = div()
-            .flex()
-            .items_center()
-            .flex_shrink_0()
-            .gap(px(4.))
-            .px(px(8.))
-            .pt(px(8.));
+        let mut controls = div().flex().items_center().flex_shrink_0().gap(px(4.));
         for (id, icon, area) in [
             (
                 "window-minimize",
@@ -91,6 +85,9 @@ impl Manager {
                     move |this, _, window, cx| {
                         this.header.release();
                         cx.stop_propagation();
+                        if close && !this.allow_rack_close(cx) {
+                            return;
+                        }
                         if let Err(error) = crate::native_window::request_action(window, area) {
                             this.fail(error);
                             cx.notify();

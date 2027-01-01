@@ -10,9 +10,14 @@ exclude = ["tools/notices", "tools/linux-renderer-probe", "vendor/gpui-component
 resolver = "3"
 
 [workspace.package]
-version = "0.1.12"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
+
+# Keep incremental workspace builds, without per-version debug symbol databases.
+# Tests inherit this setting. Use CARGO_PROFILE_DEV_DEBUG=2 for a debugger.
+[profile.dev]
+debug = 0
 
 [profile.release]
 debug = 0

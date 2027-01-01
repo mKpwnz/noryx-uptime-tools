@@ -3,7 +3,7 @@
 1. Developers merge reviewed feature work into `main`.
 2. Open a PR from `main` to `release`, select the release PR template and write the release description in its body. The version comes from Cargo.toml, never from the PR title.
 3. Merging this PR triggers all four Tools platform packages on the configured self-hosted runners.
-4. Only when Windows, Linux, macOS ARM64 and macOS x64 succeed does the final job create the GitHub release draft and attach the four versioned platform packages, two identical legacy-updater aliases and the combined full license-text file from that exact workflow run.
+4. Only when Windows, Linux, macOS ARM64 and macOS x64 succeed does the final job create the GitHub release draft and attach the four versioned platform packages, eligible legacy-updater aliases and the combined full license-text file from that exact workflow run.
 5. Review the ready draft and publish manually. The workflow never publishes automatically.
 
 There are no release builds on `main`. `build-test` retains build-only validation; it never creates a release draft. Partial manual platform dispatches also never create drafts. A full dispatch on `release` can retry preparation for its existing merged main→release PR.
@@ -59,9 +59,9 @@ Measured baseline: Windows release run `47545389366`, job `145752789775`, took 2
 
 ## Compatibility with existing updaters
 
-Clients through 0.1.3 request fixed Windows/Linux names. The draft therefore also attaches `noryx-uptime-tools.exe` and `noryx-uptime-tools-linux-x64.AppImage` as byte-identical aliases of the corresponding versioned packages, with explicit compatibility labels. The 0.1.4 client prefers a versioned asset, accepts a legacy-only release, rejects duplicates, and retains exact repository/version/path/checksum validation. Never replace a published package to change its name or size.
+Clients through 0.1.3 request fixed Windows/Linux names. The draft attaches a byte-identical alias for each platform whose package fits the legacy limit of 32 MiB. For larger packages, users of those clients must download the versioned file manually. Windows and Linux clients from 0.1.4 onward prefer the versioned asset and validate the repository, version, path, size and digest. Packaging fails above their 128 MiB limit. Never replace a published package to change its name or size.
 
-The legacy download loop assumed every read filled a 64-KiB buffer and stopped after 2,049 reads. With 16-KiB HTTP/2 frames, the 33.3-MiB Windows 0.1.3 file reproducibly fails with Download is incomplete. Version 0.1.4 counts bytes instead and has regression coverage for one-byte, three-byte and 16-KiB fragments. Legacy aliases are guarded to 32 MiB to support the observed HTTP/2 path until clients upgrade; arbitrary smaller network fragments can still affect an old client, for which a manual download remains the fallback. Removing full license texts provides the next release's size bridge without packing the executable or reducing code optimization.
+The legacy download loop assumed every read filled a 64-KiB buffer and stopped after 2,049 reads. With 16-KiB HTTP/2 frames, the 33.3-MiB Windows 0.1.3 file reproducibly fails with Download is incomplete. Version 0.1.4 counts bytes instead and has regression coverage for one-byte, three-byte and 16-KiB fragments.
 
 The final draft job creates/verifies the canonical version tag at the exact built commit before draft creation, passes that tag explicitly when finishing the description and verifies it again before reporting ready. It never moves an existing tag. This prevents a ready draft being associated with a generated `untagged-*` name that deployed clients cannot parse. A draft stays unpublished until the user publishes it.
 

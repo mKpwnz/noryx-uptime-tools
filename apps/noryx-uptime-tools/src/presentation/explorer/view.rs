@@ -25,11 +25,18 @@ impl Manager {
                                 .flex()
                                 .gap_2()
                                 .items_center()
+                                .flex_wrap()
                                 .child(
-                                    ui.button("vanilla-models", "Choose model folder", false, true)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.choose_references(window, cx)
-                                        })),
+                                    ui.icon_button(
+                                        "vanilla-models",
+                                        noryx_ui::icons::IconName::FolderOpen,
+                                        "Choose model folder",
+                                        false,
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| this.choose_references(window, cx),
+                                    )),
                                 )
                                 .when_some(self.explorer.references.as_ref(), |row, path| {
                                     row.child(
@@ -99,12 +106,18 @@ impl Manager {
         }
         if let Some(id) = p.workshop {
             header = header.child(div().flex_1()).child(
-                ui.button("item-link", "Steam Workshop", false, true)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.open_url(&format!(
-                            "https://steamcommunity.com/sharedfiles/filedetails/?id={id}"
-                        ))
-                    })),
+                ui.icon_button(
+                    "item-link",
+                    noryx_ui::icons::IconName::ExternalLink,
+                    "Steam Workshop",
+                    false,
+                    true,
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.open_url(&format!(
+                        "https://steamcommunity.com/sharedfiles/filedetails/?id={id}"
+                    ))
+                })),
             );
         }
         let mut panel = ui
@@ -138,173 +151,192 @@ impl Manager {
         }
         panel
     }
-    // Keep the studio in one viewport even on a short window. Long port lists,
-    // full descriptions live in the details view.
-    pub(super) fn spec_summary(&self, m: &Model) -> Div {
+    pub(super) fn product_header(&self, model: &Model) -> Div {
         let ui = self.ui;
-        let mut strip = ui.island().p_3().flex_none().flex().flex_col().gap_2();
-        let specs = m
-            .specs
-            .iter()
-            .filter(|(k, v)| *k != "Ports" && v.chars().count() <= 15)
-            .take(6)
-            .cloned();
-        strip = strip.child(ui.stat_panels(specs));
-        if let Some((_, ports)) = m.specs.iter().find(|(k, _)| *k == "Ports") {
-            let shown = ports
-                .split("  ·  ")
-                .take(3)
-                .collect::<Vec<_>>()
-                .join("  ·  ");
-            let suffix = if shown.len() < ports.len() {
-                "  ·  More in mod details"
-            } else {
-                ""
-            };
-            strip = strip.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(ui.meta("Ports"))
-                    .child(
-                        ui.label(format!("{shown}{suffix}"), TEXT, FONT_META)
-                            .flex_1()
-                            .min_w_0(),
-                    ),
-            );
-        }
-        strip
-    }
-    pub(super) fn specifications(&self, m: &Model) -> Div {
-        let ui = self.ui;
-        let mut panel = ui.island().p_3().flex().flex_col().gap_2();
-        let mut facts = div().flex().flex_wrap().gap_2();
-        for &(key, ref value) in &m.specs {
-            let cell = div()
-                .min_w(px(113.))
-                .flex_1()
-                .p_2()
-                .bg(ui.rgb(SURFACE))
-                .rounded(px(4.))
-                .child(ui.meta(key))
-                .child(
-                    ui.label(value.clone(), TEXT, FONT_BODY)
-                        .font_weight(FontWeight::SEMIBOLD),
-                );
-            if key == "Ports" {
-                panel = panel.child(cell.flex_none().w_full());
-            } else {
-                facts = facts.child(cell);
-            }
-        }
-        panel.child(facts)
-    }
-    pub(super) fn product_view(&self, model: &Model, cx: &Context<Self>) -> Div {
         let s = &self.explorer;
-        let ui = self.ui;
-        let mut actions = div().flex().gap_2().items_center().flex_wrap();
-        for (i, label) in ["Studio", "Front", "Rear I/O", "−", "+", "Fit", "Markers"]
-            .iter()
-            .copied()
-            .enumerate()
-        {
-            let enabled =
-                s.mesh.is_some() && (i != 6 || s.mesh.as_ref().is_some_and(|m| m.has_markers()));
-            let active = match i {
-                0 => {
-                    s.camera.yaw == Camera::default().yaw
-                        && s.camera.pitch == Camera::default().pitch
-                }
-                1 => s.camera.yaw == 0. && s.camera.pitch == 0.,
-                2 => s.camera.yaw == std::f32::consts::PI && s.camera.pitch == 0.,
-                6 => s.camera.markers,
-                _ => false,
-            };
-            let variant = if active {
-                ButtonVariant::Primary
-            } else {
-                ButtonVariant::Secondary
-            };
-            actions = actions.child(
-                ui.button_variant(
-                    ("studio-control", i),
-                    label,
-                    variant,
-                    ControlSize::Small,
-                    enabled,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let c = &mut this.explorer.camera;
-                    match i {
-                        0 => *c = Camera::default(),
-                        1 | 2 => {
-                            c.yaw = if i == 1 { 0. } else { std::f32::consts::PI };
-                            c.pitch = 0.;
-                            c.fit();
-                        }
-                        3 => c.zoom = (c.zoom / 1.2).max(0.25),
-                        4 => c.zoom = (c.zoom * 1.2).min(8.),
-                        5 => c.fit(),
-                        _ => c.markers = !c.markers,
-                    }
-                    this.render_model(cx);
-                })),
-            );
-        }
-        let header = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_3()
-            .flex_wrap()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(180.))
-                    .child(
-                        ui.label(model.name.clone(), TEXT, FONT_HEADING)
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(ui.meta(format!("{}   /   {}", model.category, model.id))),
-            )
-            .child(
-                ui.button("explorer-details", "Details", false, true)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.explorer.body.scroll_to_start();
-                        this.explorer.details = true;
-                        cx.notify();
-                    })),
-            );
-        let panel = ui
-            .island()
-            .p_4()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(header);
-        let panel = panel.when(model.chassis.is_some() && model.path.is_some(), |panel| {
-            panel.child(
-                ui.meta("External reference · Model may differ from your installed Uptime version"),
-            )
-        });
-        if let Some(error) = &s.message {
-            return panel.child(ui.meta(error.clone()));
-        }
-        let panel = panel.when(model.has_viewer() && model.path.is_none(), |p| {
-            p.child(ui.meta(if s.original {
+        let mut context = format!(
+            "{} · {}",
+            model.category,
+            s.catalog
+                .packages
+                .get(s.pack)
+                .map(filters::source_name)
+                .unwrap_or_else(|| model.id.clone())
+        );
+        if model.chassis.is_some() && model.path.is_some() {
+            context.push_str(" · External reference, may differ from the installed model");
+        } else if model.path.is_none() {
+            let source = if s.original {
                 model.preview().map_or("Uptime model", |p| p.caption())
             } else if s.mesh.is_some() {
                 "SDK sketch"
             } else {
                 "Loading preview…"
-            }))
-        });
-        if !model.has_viewer() {
-            return panel.child(ui.meta("This package has no matching local 3D model."));
+            };
+            context.push_str(" · ");
+            context.push_str(source);
         }
+        ui.page_title(model.name.clone(), context)
+            .debug_selector(|| "model-title".into())
+    }
+    fn camera_controls(&self, rack: bool, cx: &Context<Self>) -> Div {
+        let s = &self.explorer;
+        let ui = self.ui;
+        use noryx_ui::icons::{Icon, IconName};
+        let bar = || {
+            ui.segment_track()
+                .p(px(3.))
+                .gap(px(3.))
+                .bg(ui.rgb(BG))
+                .occlude()
+                .border_1()
+                .border_color(ui.rgb(BORDER))
+                .rounded(px(8.))
+        };
+        let mut top = Vec::new();
+
+        for (i, title, icon, active) in [
+            (1usize, "Front", None, false),
+            (2, "Rear", None, false),
+            (0, "Studio", None, false),
+            (5, "Fit", None, false),
+            (3, "Zoom out", Some(IconName::ZoomOut), false),
+            (4, "Zoom in", Some(IconName::ZoomIn), false),
+            (7, "Top", Some(IconName::Cube), false),
+            (11, "High quality", Some(IconName::Image02), s.hq),
+        ] {
+            if rack && i == 11 {
+                continue;
+            }
+            let enabled = s.mesh.is_some();
+            let with_label = icon.is_none();
+            let id = ("studio-control", i);
+            let label = if with_label { title } else { "" };
+            let button = if i >= 8 {
+                ui.smooth_toggle(id, label, active, ControlSize::XSmall, enabled)
+            } else {
+                ui.button_variant(
+                    id,
+                    label,
+                    ButtonVariant::Ghost,
+                    ControlSize::XSmall,
+                    enabled,
+                )
+            }
+            .px(px(if with_label { 6. } else { 0. }))
+            .h(px(26.))
+            .gap_1()
+            .when(!with_label, |b| b.w(px(26.)))
+            .when_some(icon, |b, g| {
+                b.flex_row_reverse().child(Icon::new(g).size(14.))
+            })
+            .on_click(cx.listener(move |v, _, window, cx| {
+                let s = &mut v.explorer;
+                s.focus.focus(window);
+                let c = &mut s.camera;
+                match i {
+                    0 | 1 | 2 | 7 => {
+                        *c = Camera {
+                            markers: c.markers,
+                            ..Default::default()
+                        };
+                        if rack {
+                            c.zoom = 0.76;
+                        }
+                        if i != 0 {
+                            c.yaw = if i == 2 { std::f32::consts::PI } else { 0. };
+                            c.pitch = if i == 7 {
+                                std::f32::consts::FRAC_PI_2
+                            } else {
+                                0.
+                            };
+                        }
+                    }
+                    3 => c.zoom = (c.zoom / 1.2).max(0.25),
+                    4 => c.zoom = (c.zoom * 1.2).min(8.),
+                    5 => c.fit(),
+
+                    _ => s.hq = !s.hq,
+                }
+                v.render_model(cx);
+            }));
+            let control =
+                noryx_ui::tooltip::text(SharedString::from(format!("camera-{i}")), title, button);
+            let group = &mut top;
+            if i == 3 {
+                group.extend([div()
+                    .mx_1()
+                    .w(px(1.))
+                    .h(px(16.))
+                    .bg(ui.rgb(BORDER))
+                    .into_any_element()]);
+            }
+            group.extend([control.into_any_element()]);
+        }
+        bar()
+            .max_w(relative(1.))
+            .flex_wrap()
+            .justify_center()
+            .children(top)
+    }
+    pub(super) fn product_view(&self, model: &Model, cx: &Context<Self>) -> Div {
+        let s = &self.explorer;
+        let ui = self.ui;
+        use noryx_ui::icons::{Icon, IconName};
+        let panel = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .relative()
+            .overflow_hidden();
+        if let Some(error) = &s.message {
+            return panel.child(ui.island().flex_1().p_4().child(ui.meta(error.clone())));
+        }
+        let top = self.camera_controls(false, cx);
+        let center = || div().absolute().left_0().right_0().flex().justify_center();
+
+        panel
+            .child(self.studio_viewport(cx))
+            .when(self.viewport_width >= 1360. || s.fullscreen, |p| {
+                p.child(
+                    div()
+                        .absolute()
+                        .top_4()
+                        .left_4()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .max_w(relative(0.21))
+                        .overflow_hidden()
+                        .text_color(ui.rgb(MUTED))
+                        .child(Icon::new(IconName::Cube).size(14.))
+                        .child(ui.label(model.name.clone(), MUTED, 12.).truncate().flex_1()),
+                )
+            })
+            .child(center().top_3().child(top))
+            .child(
+                div().absolute().right_3().top_3().child(
+                    ui.glyph_action(
+                        "model-expand",
+                        if s.fullscreen {
+                            IconName::Minimize
+                        } else {
+                            IconName::FullScreen
+                        },
+                        true,
+                    )
+                    .on_click(cx.listener(|v, _, window, cx| {
+                        v.explorer.fullscreen = !v.explorer.fullscreen;
+                        v.explorer.focus.focus(window);
+                        cx.notify();
+                    })),
+                ),
+            )
+    }
+    fn studio_viewport(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let s = &self.explorer;
         let owner = cx.entity().downgrade();
         let current = s.viewport;
         let measure = gpui::canvas(
@@ -332,13 +364,49 @@ impl Manager {
         .inset_0();
         let mut viewport = div()
             .id("hardware-studio")
+            .debug_selector(|| "model-viewport".into())
             .w_full()
             .relative()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
             .rounded(px(8.))
-            .bg(rgb(0x121214))
+            .bg(self.ui.rgb(BG))
+            .track_focus(&s.focus)
+            .on_key_down(cx.listener(|v, event: &KeyDownEvent, _, cx| {
+                let key = &event.keystroke;
+                if key.key == "escape" && v.explorer.fullscreen {
+                    v.explorer.fullscreen = false;
+                    cx.notify();
+                } else {
+                    return;
+                }
+                cx.stop_propagation();
+            }))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    |bounds, _, window, _| {
+                        let columns = (bounds.size.width / px(18.)) as i32;
+                        let rows = (bounds.size.height / px(18.)) as i32;
+                        for x in 0..columns {
+                            for y in 0..rows {
+                                let origin = bounds.origin
+                                    + point(px(8. + x as f32 * 18.), px(8. + y as f32 * 18.));
+                                window.paint_quad(
+                                    fill(
+                                        Bounds::new(origin, size(px(2.), px(2.))),
+                                        rgba(0x84b9ee26),
+                                    )
+                                    .corner_radii(px(1.)),
+                                );
+                            }
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
             .flex()
             .items_center()
             .justify_center()
@@ -391,31 +459,88 @@ impl Manager {
         } else {
             viewport = viewport.child(div().text_color(rgb(0xbcc9da)).child("Preparing model…"));
         }
-        let help = if s.mesh.as_ref().is_some_and(|m| !m.accelerated()) {
-            "Software rendering   ·   Drag to orbit   ·   Shift + drag to pan"
-        } else if s.camera.zoom > 1.0 {
-            "Zoomed in   ·   Fit restores the full model"
-        } else if s.camera.markers {
-            "Marker locations only   ·   Cyan for signal   ·   Gold for power"
-        } else {
-            "Drag to orbit   ·   Shift + drag to pan   ·   Wheel to zoom"
-        };
-        panel
-            .child(viewport)
-            .child(
-                actions
-                    .flex_none()
-                    .child(div().flex_1())
-                    .child(ui.meta(help)),
-            )
-            .when(
-                !model.description.is_empty() && model.description.chars().count() <= 145,
-                |panel| panel.child(ui.meta(model.description.clone())),
-            )
+        viewport
     }
-    fn start_orbit(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::presentation) fn rack_viewport(&self, cx: &Context<Self>) -> Div {
+        let ui = self.ui;
+        let panel = ui
+            .island()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .relative()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .debug_selector(|| "rack-viewer".into());
+        if let Some(reason) = self.explorer.viewer_problem() {
+            return panel.child(ui.meta(reason.to_owned()).p_3());
+        }
+        let mut controls = self.camera_controls(true, cx);
+        if !self.planner.template_stack() {
+            controls = controls.child(
+                ui.smooth_toggle(
+                    "rack-sides",
+                    "Sides",
+                    !self.planner.open_sides,
+                    ControlSize::XSmall,
+                    true,
+                )
+                .h(px(26.))
+                .px_2()
+                .debug_selector(|| "rack-sides".into())
+                .on_click(cx.listener(|v, _, _, cx| v.toggle_sides(cx))),
+            );
+        }
+        controls = controls.child(self.rack_label_toggle(true, cx));
+        let float = || div().absolute().left_2().right_2().flex().justify_center();
+        panel.child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(
+                    self.studio_viewport(cx)
+                        .children(self.hologram_layer())
+                        .children(self.device_labels(self.explorer.scale_factor))
+                        .children(self.template_limits_3d(self.explorer.scale_factor))
+                        .when(self.planner.editing_3d(), |v| {
+                            v.child(self.spatial_layer(cx))
+                        })
+                        .debug_selector(|| "rack-full-image".into()),
+                )
+                .child(
+                    float()
+                        .top_3()
+                        .child(controls.debug_selector(|| "rack-angle-controls".into())),
+                )
+                .when(!self.planner.live_template_preview(), |panel| {
+                    panel.when_some(self.template_scale(), |panel, scale| {
+                        panel.child(
+                            float().bottom_3().child(
+                                div()
+                                    .w(px(332.))
+                                    .max_w(relative(1.))
+                                    .bg(ui.rgb(BG).opacity(0.88))
+                                    .rounded_md()
+                                    .p_2()
+                                    .child(scale),
+                            ),
+                        )
+                    })
+                }),
+        )
+    }
+    fn start_orbit(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.explorer.focus.focus(window);
         if e.click_count == 2 {
-            self.explorer.camera = Camera::default();
+            self.explorer.camera = Camera {
+                markers: self.explorer.camera.markers,
+                ..Default::default()
+            };
             self.explorer.drag = None;
             self.render_model(cx);
         } else {

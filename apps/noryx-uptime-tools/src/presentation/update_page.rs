@@ -4,41 +4,50 @@ impl Manager {
     pub(super) fn update_page(&self, cx: &Context<Self>) -> Div {
         let ui = self.ui;
         let Some(review) = self.updater.review.as_ref() else {
-            return ui
-                .island()
+            return div()
+                .flex()
+                .flex_col()
                 .flex_1()
-                .p_5()
-                .child(ui.heading("Updates", self.updater.status.clone()))
+                .min_w_0()
+                .gap_2()
+                .child(ui.page_title(
+                    "Updates",
+                    format!("Installed version · {}", env!("CARGO_PKG_VERSION")),
+                ))
                 .child(
-                    ui.button(
-                        "updates-check-again",
-                        if self.updater.checking {
-                            "Checking…"
-                        } else {
-                            "Check for updates"
-                        },
-                        true,
-                        !self.updater.checking && !self.is_busy(),
-                    )
-                    .mt_5()
-                    .on_click(cx.listener(|this, _, _, cx| this.check_updates(cx))),
-                )
-                .child(
-                    ui.button(
-                        "updates-manual-download",
-                        "Open downloads",
-                        false,
-                        !self.is_busy(),
-                    )
-                    .mt_2()
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.open_url("https://github.com/mKpwnz/noryx-uptime-tools/releases/latest")
-                    })),
-                )
-                .children(self.update_failure(cx))
-                .child(
-                    ui.meta(format!("Installed version: {}", env!("CARGO_PKG_VERSION")))
-                        .mt_4(),
+                    ui.island()
+                        .flex_1()
+                        .p_5()
+                        .child(ui.label(self.updater.status.clone(), TEXT, FONT_TITLE))
+                        .child(
+                            ui.button(
+                                "updates-check-again",
+                                if self.updater.checking {
+                                    "Checking…"
+                                } else {
+                                    "Check for updates"
+                                },
+                                true,
+                                !self.updater.checking && !self.is_busy(),
+                            )
+                            .mt_5()
+                            .on_click(cx.listener(|this, _, _, cx| this.check_updates(cx))),
+                        )
+                        .child(
+                            ui.button(
+                                "updates-manual-download",
+                                "Open downloads",
+                                false,
+                                !self.is_busy(),
+                            )
+                            .mt_2()
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.open_url(
+                                    "https://github.com/mKpwnz/noryx-uptime-tools/releases/latest",
+                                )
+                            })),
+                        )
+                        .children(self.update_failure(cx)),
                 );
         };
         let notes = if review.document.is_empty() {
@@ -47,36 +56,16 @@ impl Manager {
             review.document.render(ui.0)
         };
         let header = ui
-            .island()
-            .p_5()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(ui.heading(
-                        "Update Uptime Tools",
-                        "All available changes since your installed version.",
-                    ))
-                    .child(
-                        ui.button("back-from-update", "Back", false, !self.is_busy())
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_update(cx))),
-                    ),
+            .page_title(
+                "Update Uptime Tools",
+                "All available changes since your installed version.",
             )
+            .child(ui.badge(format!("Current · v{}", env!("CARGO_PKG_VERSION")), false))
+            .child(ui.label("→", MUTED, 16.))
+            .child(ui.badge(format!("Target · v{}", review.release.version), true))
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_3()
-                    .child(ui.badge(format!("Current · v{}", env!("CARGO_PKG_VERSION")), false))
-                    .child(ui.label("→", MUTED, 16.))
-                    .child(ui.badge(format!("Target · v{}", review.release.version), true)),
+                ui.button("back-from-update", "Back", false, !self.is_busy())
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_update(cx))),
             );
         let body = self.scroller(
             scrollbars::Area::ReleaseNotes,

@@ -9,8 +9,8 @@ impl HeaderGesture {
         let (x, y) = (point.x / px(1.), point.y / px(1.));
         width.is_finite()
             && (0. ..width).contains(&x)
-            && (0. ..64.).contains(&y)
-            && !(x >= width - 120. && (8. ..36.).contains(&y))
+            && (0. ..crate::HEADER_HEIGHT).contains(&y)
+            && !((width - 114. ..width - 10.).contains(&x) && (18. ..46.).contains(&y))
     }
     pub fn press(&mut self, event: &MouseDownEvent, window: &mut Window) -> anyhow::Result<bool> {
         if event.button != MouseButton::Left

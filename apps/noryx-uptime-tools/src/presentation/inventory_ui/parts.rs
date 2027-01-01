@@ -1,6 +1,6 @@
 //! Device ownership and saved part health; never infer unknown health from missing data.
 use super::*;
-use noryx_ui::{BadgeVariant, tooltip};
+use noryx_ui::tooltip;
 
 pub(in crate::presentation) fn is_device(record: &Record) -> bool {
     matches!(
@@ -12,6 +12,40 @@ pub(in crate::presentation) fn is_device(record: &Record) -> bool {
 }
 fn is_part(record: &Record) -> bool {
     record.id.starts_with("components:") || record.id.starts_with("modules:")
+}
+impl PartsIndex {
+    pub(super) fn build(records: &[Record]) -> Self {
+        let mut index = Self::default();
+        for r in records {
+            index.linked.extend(r.fields.iter().cloned());
+            if is_device(r) {
+                index.assigned.entry(r.id.clone()).or_default();
+            }
+        }
+        for (i, p) in records.iter().enumerate().filter(|(_, r)| is_part(r)) {
+            let mut found = false;
+            for id in &p.links {
+                if let Some(children) = index.assigned.get_mut(id) {
+                    if children.last() != Some(&i) {
+                        children.push(i);
+                    }
+                    found = true;
+                }
+            }
+            if !found {
+                index.unassigned.push(i);
+            }
+        }
+        index
+    }
+    fn for_device<'a>(&self, device: &Record, records: &'a [Record]) -> Vec<(usize, &'a Record)> {
+        self.assigned
+            .get(&device.id)
+            .into_iter()
+            .flatten()
+            .filter_map(|&i| Some((i, records.get(i)?)))
+            .collect()
+    }
 }
 pub(super) fn belongs_to(part: &Record, device: &Record) -> bool {
     is_part(part) && is_device(device) && part.links.contains(&device.id)
@@ -53,12 +87,12 @@ enum Health {
     Unknown,
 }
 impl Health {
-    fn variant(self) -> BadgeVariant {
+    fn color(self) -> u32 {
         match self {
-            Self::Good => BadgeVariant::Success,
-            Self::Medium => BadgeVariant::Warning,
-            Self::Broken => BadgeVariant::Danger,
-            Self::Unknown => BadgeVariant::Neutral,
+            Self::Good => 0x2ccc88,
+            Self::Medium => 0xffbe61,
+            Self::Broken => 0xe95764,
+            Self::Unknown => MUTED,
         }
     }
     fn label(self) -> &'static str {
@@ -115,9 +149,26 @@ fn health(record: &Record) -> Health {
 impl Manager {
     fn part_badges(&self, records: &[(usize, &Record)], nested: bool, cx: &Context<Self>) -> Div {
         let ui = self.ui;
-        let mut cloud = div().flex().flex_wrap().gap_2();
+        let col = |title: &'static str| ui.label(title, MUTED, 12.).flex_1().min_w_0();
+        let mut cloud = div().w_full().flex().flex_col().gap(px(2.));
+        if !records.is_empty() {
+            cloud = cloud.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .h(px(30.))
+                    .bg(ui.rgb(if ui.dark { 0x2b323e } else { SURFACE }))
+                    .rounded_sm()
+                    .child(col("Component"))
+                    .child(col("Condition"))
+                    .child(col("Wear"))
+                    .child(col("Status")),
+            );
+        }
         let names = part_names(records);
-        for (&(index, record), name) in records.iter().take(512).zip(names) {
+        for (ordinal, (&(index, record), name)) in records.iter().take(512).zip(names).enumerate() {
             let mut shown = record.clone();
             for field in &self.editor.beta.fields {
                 if !record.fields.contains(&field.definition.id) {
@@ -142,7 +193,92 @@ impl Manager {
                 .id(("device-part", index))
                 .debug_selector(move || format!("device-part-{index}"))
                 .cursor_pointer()
-                .child(ui.badge(name, false).variant(state.variant()))
+                .w_full()
+                .flex()
+                .items_center()
+                .rounded_sm()
+                .gap_2()
+                .px_2()
+                .h(px(32.))
+                .bg(ui.rgb(if ordinal % 2 == 0 {
+                    BG
+                } else if ui.dark {
+                    0x20242c
+                } else {
+                    SURFACE
+                }))
+                .hover(move |v| v.bg(ui.rgb(if ui.dark { 0x282f39 } else { HOVER })))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .text_color(ui.rgb(MUTED))
+                        .child(
+                            noryx_ui::icons::Icon::new(if name.starts_with("CPU") {
+                                noryx_ui::icons::IconName::Cpu
+                            } else if name.starts_with("Memory") {
+                                noryx_ui::icons::IconName::RamMemory
+                            } else {
+                                noryx_ui::icons::IconName::HardDrive
+                            })
+                            .size(15.),
+                        )
+                        .child(ui.label(name, TEXT, 13.).flex_1().truncate()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .when_some(shown.numbers.get("Condition (%)"), |row, pct| {
+                            row.child(
+                                div()
+                                    .flex_1()
+                                    .rounded_full()
+                                    .bg(ui.rgb(SURFACE))
+                                    .h(px(4.))
+                                    .child(
+                                        div()
+                                            .w(relative((*pct as f32 / 100.).clamp(0., 1.)))
+                                            .h_full()
+                                            .rounded_full()
+                                            .bg(ui.rgb(state.color())),
+                                    ),
+                            )
+                        })
+                        .child(
+                            ui.label(
+                                shown
+                                    .numbers
+                                    .get("Condition (%)")
+                                    .map_or("—".into(), |v| format!("{v:.1}%")),
+                                TEXT,
+                                13.,
+                            ),
+                        ),
+                )
+                .child(
+                    ui.label(
+                        shown
+                            .numbers
+                            .get("Wear (hours)")
+                            .map_or("—".into(), |v| format!("{v:.1} h")),
+                        TEXT,
+                        13.,
+                    )
+                    .flex_1()
+                    .truncate(),
+                )
+                .child(
+                    ui.label(state.label(), state.color(), 13.)
+                        .flex_1()
+                        .truncate(),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.is_busy() {
                         return;
@@ -170,15 +306,11 @@ impl Manager {
         cloud
     }
     pub(super) fn record_display_name(&self, record: &Record, parent: &Record) -> String {
-        let parts: Vec<_> = self
+        let parts = self
             .editor
             .beta
-            .analysis
-            .records
-            .iter()
-            .enumerate()
-            .filter(|(_, part)| belongs_to(part, parent))
-            .collect();
+            .part_index
+            .for_device(parent, &self.editor.beta.analysis.records);
         if let Some(position) = parts.iter().position(|(_, part)| part.id == record.id) {
             return part_names(&parts)[position].clone();
         }
@@ -189,47 +321,61 @@ impl Manager {
         if !is_device(record) {
             return div();
         }
-        let parts: Vec<_> = self
+        let parts = self
             .editor
             .beta
-            .analysis
-            .records
-            .iter()
-            .enumerate()
-            .filter(|(_, part)| belongs_to(part, record))
-            .collect();
-        div().flex().flex_col().gap_2().child(self.ui.label(format!("Installed parts · {}",parts.len()),TEXT,FONT_BODY).font_weight(FontWeight::SEMIBOLD))
-            .child(self.part_badges(&parts,true,cx))
-            .child(self.ui.meta(if parts.is_empty() { "No owned parts were decoded for this device." } else { "Click a part to inspect or edit · Green: good · Yellow: degraded · Red: broken · Grey: unknown" }))
-    }
-    pub(super) fn unassigned_parts(&self, cx: &Context<Self>) -> Div {
-        let records = &self.editor.beta.analysis.records;
-        let devices: BTreeSet<_> = records
-            .iter()
-            .filter(|record| is_device(record))
-            .map(|record| record.id.as_str())
-            .collect();
-        let parts: Vec<_> = records
-            .iter()
-            .enumerate()
-            .filter(|(_, part)| {
-                is_part(part) && !part.links.iter().any(|id| devices.contains(id.as_str()))
-            })
-            .collect();
-        if parts.is_empty() {
-            return div();
-        }
-        self.ui
-            .island()
-            .p_4()
+            .part_index
+            .for_device(record, &self.editor.beta.analysis.records);
+        div()
             .flex()
             .flex_col()
             .gap_2()
             .child(
                 self.ui
-                    .meta(format!("Parts without a decoded device · {}", parts.len())),
+                    .label(
+                        format!("Installed parts · {}", parts.len()),
+                        TEXT,
+                        FONT_BODY,
+                    )
+                    .font_weight(FontWeight::SEMIBOLD),
             )
-            .child(self.part_badges(&parts, false, cx))
+            .child(self.part_badges(&parts, self.editor.beta.detail.is_some(), cx))
+            .child(self.ui.meta(if parts.is_empty() {
+                "No parts are linked to this device."
+            } else {
+                "Select a component to inspect or edit its saved values."
+            }))
+    }
+    pub(super) fn unassigned_parts(&self, cx: &Context<Self>) -> Option<Div> {
+        let records = &self.editor.beta.analysis.records;
+        let parts: Vec<_> = self
+            .editor
+            .beta
+            .part_index
+            .unassigned
+            .iter()
+            .filter_map(|&i| Some((i, records.get(i)?)))
+            .collect();
+        if parts.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .mt_2()
+                .gap_2()
+                .child(
+                    self.ui
+                        .label(
+                            format!("Unassigned parts · {}", parts.len()),
+                            TEXT,
+                            FONT_BODY,
+                        )
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(self.part_badges(&parts, false, cx)),
+        )
     }
 }
 

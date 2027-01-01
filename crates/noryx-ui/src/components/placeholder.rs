@@ -6,7 +6,7 @@ impl Theme {
     pub fn fallback(&self) -> Div {
         let ui = *self;
         div()
-            .size(px(44.))
+            .size(px(if self.islands { 32. } else { 44. }))
             .rounded(px(4.))
             .bg(ui.rgb(0x2C2C32))
             .flex()

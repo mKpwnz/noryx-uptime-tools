@@ -8,12 +8,15 @@ fn locked_fields_confirm_reset_restore_and_validate_independently(cx: &mut TestA
     let target = slot.clone();
     let (root, cx) = cx.add_window_view(|window, cx| {
         let view = cx.new(|cx| {
-            Manager::with_preferences(
+            let mut manager = Manager::with_preferences(
                 window,
                 cx,
                 WindowAppearance::Dark,
                 theme::Preferences::default(),
-            )
+            );
+            manager.applied_caption =
+                Some(manager.preferences.appearance.dark(window.appearance()));
+            manager
         });
         *target.borrow_mut() = Some(view.clone());
         noryx_ui::catalog::Root::new(view, window, cx)

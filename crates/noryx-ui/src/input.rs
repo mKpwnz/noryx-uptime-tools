@@ -629,7 +629,67 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .child(ui.input_contents_sized(TextElement { input: cx.entity() }, self.size))
+            .child({
+                let search = ["Search", "Find ", "Filter"]
+                    .iter()
+                    .any(|prefix| self.placeholder.starts_with(prefix));
+                let text = TextElement { input: cx.entity() };
+                if search {
+                    ui.input_contents_sized(
+                        div()
+                            .flex()
+                            .w_full()
+                            .h_full()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                svg()
+                                    .path("noryx-icons/search-01.svg")
+                                    .size(px(16.))
+                                    .flex_none()
+                                    .text_color(ui.rgb(MUTED)),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .items_center()
+                                    .h_full()
+                                    .overflow_hidden()
+                                    .child(text),
+                            )
+                            .when(!self.value().is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .id("clear-search")
+                                        .flex_none()
+                                        .cursor_pointer()
+                                        .rounded_sm()
+                                        .p_1()
+                                        .hover(|style| style.bg(ui.rgb(HOVER)))
+                                        .child(
+                                            svg()
+                                                .path("close.svg")
+                                                .size(px(12.))
+                                                .text_color(ui.rgb(MUTED)),
+                                        )
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(cx.listener(|input, _, window, cx| {
+                                            cx.stop_propagation();
+                                            input.set_value("", cx);
+                                            input.focus_handle(cx).focus(window);
+                                        })),
+                                )
+                            }),
+                        self.size,
+                    )
+                } else {
+                    ui.input_contents_sized(text, self.size)
+                }
+            })
             .map(|element| {
                 ui.input_frame_sized(
                     element,
@@ -715,7 +775,11 @@ impl Theme {
         div()
             .h_full()
             .w_full()
-            .px(px(size.horizontal_padding()))
+            .px(px(if self.islands {
+                9.
+            } else {
+                size.horizontal_padding()
+            }))
             .flex()
             .items_center()
             .bg(self.rgb(self.input()))
@@ -737,7 +801,11 @@ impl Theme {
                 .flex_shrink_0()
                 .border_1()
                 .flex()
-                .bg(self.rgb(self.input()))
+                .bg(self.rgb(if self.islands && self.dark && !enabled {
+                    0x12151a
+                } else {
+                    self.input()
+                }))
                 .text_color(self.rgb(TEXT))
                 .rounded(px(CONTROL_RADIUS))
                 .overflow_hidden()
@@ -745,7 +813,11 @@ impl Theme {
                 .text_size(px(size.font()))
                 .opacity(if enabled { 1. } else { 0.65 }),
             base,
-            if enabled { self.rgb(ACCENT) } else { base },
+            if enabled && !focused {
+                self.rgb(if self.islands { ACCENT } else { 0x535566 })
+            } else {
+                base
+            },
         )
     }
     pub fn input_field(&self, title: &str, hint: &str, field: impl IntoElement) -> Div {
@@ -766,7 +838,7 @@ impl Theme {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod frame_regression {
     use super::TextInput;
     use gpui::{
@@ -804,6 +876,34 @@ mod frame_regression {
             );
         }
     }
+    #[gpui::test]
+    fn search_placeholder_and_caret_stay_centered_after_typing(cx: &mut TestAppContext) {
+        cx.update(super::bind);
+        for hint in ["Search recent work", "Filter items", "Find device"] {
+            let (view, cx) = cx.add_window_view(|_, cx| {
+                Fixture(cx.new(|cx| TextInput::new(cx, "").with_placeholder(hint)))
+            });
+            for typed in [false, true] {
+                if typed {
+                    cx.simulate_click(point(px(64.), px(25.)), Modifiers::default());
+                    cx.simulate_input("Campus");
+                }
+                cx.draw(point(px(0.), px(0.)), size(px(320.), px(90.)), |_, _| {
+                    view.clone().into_any_element()
+                });
+                let frame = cx.debug_bounds("noryx-text-input-Normal").unwrap();
+                view.read_with(cx, |this, cx| {
+                    let field = this.0.read(cx);
+                    let line = field.last_bounds.unwrap();
+                    assert_eq!(field.value(), if typed { "Campus" } else { "" });
+                    assert_eq!(frame.center().y, line.center().y);
+                    assert_eq!(line.size.height, px(20.));
+                    assert!(line.left() >= frame.left() + px(34.));
+                });
+            }
+        }
+    }
+
     #[gpui::test]
     fn shared_input_frame_preserves_editing_and_selection(cx: &mut TestAppContext) {
         cx.update(super::bind);

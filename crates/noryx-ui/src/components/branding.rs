@@ -10,7 +10,7 @@ impl Theme {
         subtitle: &str,
         version: &str,
     ) -> Div {
-        let compact = width < 280.;
+        let compact = width < 280. && !version.is_empty();
         div()
             .w(px(width))
             .h_full()
@@ -53,7 +53,11 @@ impl Theme {
                         .child(
                             svg()
                                 .path("noryx-lettering.svg")
-                                .w(px(if compact { 88. } else { 104. }))
+                                .w(px(if compact {
+                                    88.
+                                } else {
+                                    (width - 40.).clamp(88., 104.)
+                                }))
                                 .h(px(15.))
                                 .text_color(self.rgb(TEXT)),
                         )
@@ -66,12 +70,14 @@ impl Theme {
                                     self.label(subtitle.to_owned(), TEXT, FONT_SMALL)
                                         .font_weight(FontWeight::MEDIUM),
                                 )
-                                .child(
-                                    self.badge(format!("v{version}"), false)
-                                        .text_size(px(FONT_SMALL))
-                                        .px_1()
-                                        .py(px(1.)),
-                                ),
+                                .when(!version.is_empty(), |row| {
+                                    row.child(
+                                        self.badge(format!("v{version}"), false)
+                                            .text_size(px(FONT_SMALL))
+                                            .px_1()
+                                            .py(px(1.)),
+                                    )
+                                }),
                         ),
                 )
             })

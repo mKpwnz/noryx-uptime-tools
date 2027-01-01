@@ -1,4 +1,14 @@
-# Savegame editor — v0.1.12
+# Savegame editor — v0.2.0
+
+The Savegame editor and Rack Studio share a disk cache of hardware previews in the application folder. Unchanged previews load again after a restart. Select hardware to see the front of the device in Properties. Column filters remain visible beside sorting controls.
+
+Use the folder list on the left to choose a savegame. The magnifier opens a search field. Hover over a folder to see the balance, map and save details. The main panel shows the latest summary and a separate row for each snapshot. Select **Open** on the desired row. Hover over the row for its scenario, balance and mod status.
+
+Drag the gap before **Properties** on Hardware & parts to change its width. Double-click the gap to restore automatic sizing. **General** shows the map, day, save format and time. Shortcuts open the overview, mods and hardware pages. The arrow beside the snapshot title returns to the list. Select the pencil to edit a field, then confirm or cancel the individual change.
+
+Use **Source update → Savegames** from any main workspace to reload the configured save library. Tools checks whether the open snapshot has changed on disk. A changed snapshot with pending edits stays open with a warning. A refresh also clears any pending rack purchase review. **Mods** and **Sandbox options** have separate refresh commands.
+
+The savegame list can show **All**, **Stable** or **Beta**. Tools reads Beta runs from `saves/branches/beta` with its own `threads.json`. Identical thread IDs on different branches stay separate. Edited variants stay beside their source snapshot. The selector does not change your installed Steam branch. Version and structure checks apply to both branches.
 
 Choose a savegame and snapshot. Selection becomes active only after a successful read; unsupported/failed reads leave the snapshot list available. A successful selection starts on General. The selected sidebar header includes Last saved.
 
@@ -26,7 +36,7 @@ The editor sidebar groups routes under Snapshot, Services, Infrastructure, Busin
 
 Fields start locked. **Edit** opens a draft and **Reset** cancels it. **Apply** validates the value and stages it for review without writing a file. **Restore original value** removes the staged change.
 
-All pages use one Review changes / Save snapshot footer. Review composes confirmed General, BETA and mod changes into one immutable plan. An open draft blocks review/save; any new change invalidates the plan. Save snapshot creates one unique copy with a verified original/metadata backup and receipt, then selects the new snapshot. The source is rechecked and never overwritten.
+All pages share one action bar. **Review changes** lists the source, the new snapshot title, the changes to each field and the mods being added or removed. Cancel keeps your staged edits. **Confirm review** validates the combined plan without writing a file. An open draft blocks review and saving. Any further edit invalidates the plan. **Save snapshot** creates one unique copy with a verified backup and receipt, then selects the new snapshot. The application rechecks the original before writing and keeps it unchanged.
 
 Supported field paths/types/ranges/options are rebuilt from the source. Untouched root spans retain their bytes; edited roots retain unknown values semantically. Unknown or compact schemas without a verified mapping are not editable. Edited copies retain a durable modded marker. New metadata has its actual save time/version.
 

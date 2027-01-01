@@ -96,9 +96,20 @@ impl Manager {
                 this.operation = None;
                 match result {
                     Ok(options) => {
-                        if let Some(site) = options.sites.first() {
+                        if let Some(site) = options
+                            .sites
+                            .iter()
+                            .find(|site| site.id == this.creator.site)
+                            .or_else(|| options.sites.first())
+                        {
                             this.creator.site = site.id.clone();
-                            this.creator.edd = site.default_edd.clone();
+                            if !options.edds.iter().any(|e| {
+                                e.name == this.creator.edd
+                                    && e.chassis_depth_m <= site.rack_depth_m + 0.00001
+                                    && e.rack_units <= site.rack_capacity_u
+                            }) {
+                                this.creator.edd = site.default_edd.clone();
+                            }
                         }
                         this.status = format!(
                             "Read {} maps and {} EDD profiles from Uptime {}",
@@ -211,8 +222,9 @@ impl Manager {
             "sandbox-maps",
             &self.scrolls[scrollbars::Area::Maps as usize],
         )
+        .width(self.nav_width())
         .area(scrollbars::Area::Maps)
-        .header(self.ui.section_title("Maps", count, None));
+        .header(self.run_modes(true, format!("Custom sandbox · {count} maps"), cx));
         if let Some(options) = &self.creator.options {
             for (index, site) in options.sites.iter().take(32).enumerate() {
                 let id = site.id.clone();
@@ -319,6 +331,9 @@ impl Manager {
             }
         }
         div().tab_group()
+            .when_some(options.sites.iter().find(|site|site.id==self.creator.site),|body,site|body.child(ui.site_summary(&site.id,self.viewport_width,[
+                ("Map",site.name.clone()),("Capacity",format!("{}U",site.rack_capacity_u)),
+                ("Depth",format!("{:.0} mm",site.rack_depth_m*1000.)),("EDD",self.creator.edd.clone())]).mb_4()))
             .child(div().flex().gap_4()
                 .child(ui.input_field("Save title", "A new run is created; existing worlds are untouched.", self.creator.title.clone()))
                 .child(ui.input_field("Starting cash (USD)", "0–1000000000 · use digits and an optional decimal point", numeric::view(&self.creator.cash,!self.is_busy())))
@@ -330,7 +345,7 @@ impl Manager {
     }
     pub(super) fn creator_page(&self, cx: &Context<Self>) -> Div {
         let ui = self.ui;
-        let mut content = div().w_full().max_w(px(1120.)).p_6();
+        let mut content = div().w_full().px_5().py_4();
         if let Some(options) = &self.creator.options {
             content = content.child(self.creator_options(options, cx));
         } else {
@@ -361,10 +376,10 @@ impl Manager {
             .flex()
             .flex_col()
             .gap_2()
-            .child(ui.island().p_5().flex_shrink_0().child(ui.heading(
+            .child(ui.page_title(
                 "New sandbox",
                 "Choose an EDD. Start line and compatible upgrades are filled automatically.",
-            )))
+            ))
             .child(
                 self.scroller(
                     scrollbars::Area::Creator,
@@ -384,8 +399,10 @@ impl Manager {
             .child(
                 ui.island()
                     .flex_shrink_0()
-                    .px_5()
-                    .py_4()
+                    .debug_selector(|| "sandbox-actions".into())
+                    .h(px(48.))
+                    .px_4()
+                    .py_2()
                     .flex()
                     .items_center()
                     .gap_4()
@@ -396,7 +413,8 @@ impl Manager {
                             noryx_ui::FONT_SMALL,
                         )
                         .flex_1()
-                        .min_w_0(),
+                        .min_w_0()
+                        .truncate(),
                     )
                     .when(self.creator.created.is_some(), |footer| {
                         let path = self.creator.created.clone().unwrap_or_default();
@@ -411,6 +429,7 @@ impl Manager {
                                 move |this, _, _, cx| {
                                     if !this.is_busy() {
                                         this.open_page(Page::ModManager);
+                                        this.open_editor_assets(cx);
                                         this.select(path.clone(), cx);
                                     }
                                 },
@@ -438,12 +457,12 @@ impl Manager {
     }
 }
 
-fn map_icon(id: &str) -> &'static str {
+pub(super) fn map_icon(id: &str) -> &'static str {
     match id {
         "garage" => "map-garage.svg",
         "basement" => "map-basement.svg",
-        "datacenter" | "data_center" | "colocation" => "map-colocation.svg",
-        "campus" => "map-campus.svg",
+        "datacenter" | "data_center" | "colocation" | "small_colo" => "map-colocation.svg",
+        "campus" | "small_campus" => "map-campus.svg",
         _ => "mods.svg",
     }
 }
