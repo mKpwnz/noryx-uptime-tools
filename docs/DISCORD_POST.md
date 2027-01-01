@@ -16,7 +16,7 @@ Build a rack in Live 3D, compare finishes and save repeating sections as templat
 
 ## ⚠️ Before you start
 
-Uptime Tools 0.2.0 supports Uptime 0.2.1 and 0.2.2 with matching native tools. Save edits and purchases create a separate modded snapshot, backup and receipt. Keep your backups and enable matching mods in Uptime. Only allow Lua scripts you trust.
+Uptime Tools 0.2.1 supports Uptime 0.2.1 and 0.2.2 with matching native tools. Save edits and purchases create a separate modded snapshot, backup and receipt. Keep your backups and enable matching mods in Uptime. Only allow Lua scripts you trust.
 
 Windows x64 requires DirectX. Linux x86-64 requires Vulkan and X11 or Wayland. Native Linux game integration is unverified. Both macOS builds are experimental and require macOS 14+ and Metal. They are not notarized. Update manually.
 

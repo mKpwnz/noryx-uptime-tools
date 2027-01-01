@@ -3,7 +3,7 @@
 1. Developers merge reviewed feature work into `main`.
 2. Open a PR from `main` to `release`, select the release PR template and write the release description in its body. The version comes from Cargo.toml, never from the PR title.
 3. Merging this PR triggers all four Tools platform packages on the configured self-hosted runners.
-4. Only when Windows, Linux, macOS ARM64 and macOS x64 succeed does the final job create the GitHub release draft and attach the four versioned platform packages, eligible legacy-updater aliases and the combined full license-text file from that exact workflow run.
+4. Only when Windows, Linux, macOS ARM64 and macOS x64 succeed does the final job create the GitHub release draft and attach the four versioned platform packages and the combined full license-text file from that exact workflow run.
 5. Review the ready draft and publish manually. The workflow never publishes automatically.
 
 There are no release builds on `main`. `build-test` retains build-only validation; it never creates a release draft. Partial manual platform dispatches also never create drafts. A full dispatch on `release` can retry preparation for its existing merged main→release PR.
