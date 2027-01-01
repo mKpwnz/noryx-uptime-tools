@@ -314,8 +314,12 @@ impl Manager {
 
 #[cfg(test)]
 mod tests {
-    use super::{Overlay, Page, Target, editor_regression};
-    use gpui::{IntoElement, Modifiers, TestAppContext, point, px, size};
+    #[cfg(windows)]
+    use super::{Overlay, editor_regression};
+    use super::{Page, Target};
+    use gpui::TestAppContext;
+    #[cfg(windows)]
+    use gpui::{IntoElement, Modifiers, point, px, size};
     fn rack(index: usize) -> Target {
         Target::Rack {
             library: None,
@@ -533,7 +537,7 @@ mod tests {
     fn history_survives_restart_and_handles_bad_data(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("home.json");
-        let (first, cx) = editor_regression::fixture(cx);
+        let (first, cx) = cx.add_window_view(super::Manager::test_window);
         first.update(cx, |v, _| {
             v.home.restore(path.clone());
             v.home.record(rack(0), "First".into(), "Studio".into());
