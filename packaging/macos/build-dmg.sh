@@ -18,7 +18,7 @@ case "$architecture" in
     x64) macho_architecture=x86_64 ;;
     *) printf 'Unsupported Mac architecture.\n' >&2; exit 2 ;;
 esac
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc[1-9][0-9]*)?$ ]] || exit 2
 [[ "$(uname -s)" == Darwin ]] || { printf 'DMG packaging requires macOS.\n' >&2; exit 2; }
 output="$project_root/target/macos/$architecture$build_suffix"
 bundle="$output/NORYXUptimeTools.app"
@@ -55,7 +55,7 @@ app="$mountpoint/NORYXUptimeTools.app"
 [[ -x "$app/Contents/MacOS/noryx-uptime-tools" ]]
 [[ "$(plutil -extract NoryxDevBuild raw -o - "$app/Contents/Info.plist")" == "$dev_build" ]]
 [[ "$(lipo -archs "$app/Contents/MacOS/noryx-uptime-tools")" == "$macho_architecture" ]]
-[[ "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" == "$version" ]]
+[[ "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" == "${version%%-*}" ]]
 codesign --verify --deep --strict "$app"
 hdiutil detach "$mountpoint" -quiet
 mounted=false

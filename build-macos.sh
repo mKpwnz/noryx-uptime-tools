@@ -59,7 +59,7 @@ cargo fmt --all --check
 cargo metadata --locked --format-version 1 --no-deps > "$output/workspace.json"
 version="$(jq -er '.packages[] | select(.name == "noryx-uptime-tools") | .version' "$output/workspace.json")"
 package_id="$(jq -er '.packages[] | select(.name == "noryx-uptime-tools") | .id' "$output/workspace.json")"
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { printf 'Expected a stable patch version.\n' >&2; exit 2; }
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc[1-9][0-9]*)?$ ]] || { printf 'Expected a patch or RC version.\n' >&2; exit 2; }
 cargo run --manifest-path tools/notices/Cargo.toml --locked --target "$host" -- "$project_root" "$target" "$output/THIRD_PARTY_NOTICES.txt"
 export NORYX_NOTICES_FILE="$output/THIRD_PARTY_NOTICES.txt"
 cargo clippy -p noryx-uptime-tools --target "$target" --all-targets --no-default-features --features "$build_features" --locked -- -D warnings
@@ -99,8 +99,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>noryx-uptime-tools</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>Noryx.icns</string>
-    <key>CFBundleShortVersionString</key><string>$version</string>
-    <key>CFBundleVersion</key><string>$version</string>
+    <key>CFBundleShortVersionString</key><string>${version%%-*}</string>
+    <key>CFBundleVersion</key><string>${version%%-*}</string>
     <key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
