@@ -4,8 +4,7 @@ const crypto = require('node:crypto');
 const {versionFromCargo, releasePullRequest, checkTag, ensureTag} = require('./metadata.cjs');
 
 const {LEGACY, filesFor, noticesFor, licensesFile} = require('./files.cjs');
-const LEGACY_LIMIT = 32 * 1024 * 1024;
-const UPDATE_LIMIT = 128 * 1024 * 1024;
+const UPDATE_LIMIT = 512 * 1024 * 1024;
 const MAC_NOTICE = '> **EXPERIMENTAL: macOS Apple Silicon (ARM64) and Intel (x64).** Both require macOS 14+ and a Metal GPU. Not notarized; native GUI/game integration remains unverified. Manual updates only.';
 
 function renderNotes(body, version, repo) {
@@ -31,10 +30,49 @@ function renderNotes(body, version, repo) {
     return notes;
 }
 
-function asset(name, data, compatibility = false) {
-    return {name, data, size: data.length, compatibility,
+function asset(name, data) {
+    return {name, data, size: data.length,
         digest: `sha256:${crypto.createHash('sha256').update(data).digest('hex')}`};
 }
+function validatePackageSize(name, size) {
+    if (size > UPDATE_LIMIT) throw new Error(`Package exceeds the 512 MiB updater limit: ${name}`);
+    if (size < 512) throw new Error(`Invalid artifact: ${name}`);
+}
+
+// Validate all packages before any remote write. Only materialize one upload at a time.
+function packageAsset(name, filename) {
+    const stat = fs.lstatSync(filename);
+    if (!stat.isFile()) throw new Error(`Invalid artifact: ${name}`);
+    const size = stat.size;
+    validatePackageSize(name, size);
+    const hash = crypto.createHash('sha256');
+    const fd = fs.openSync(filename, 'r');
+    try {
+        const signature = name.endsWith('.dmg') ? Buffer.from('koly') :
+            name.endsWith('.exe') ? Buffer.from('MZ') : Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
+        const header = Buffer.alloc(signature.length);
+        fs.readSync(fd, header, 0, header.length, name.endsWith('.dmg') ? size - 512 : 0);
+        if (!header.equals(signature)) throw new Error(`Unexpected artifact format: ${name}`);
+        const buffer = Buffer.allocUnsafe(Math.min(size, 1024 * 1024));
+        for (let offset = 0; offset < size;) {
+            const count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size - offset), offset);
+            if (!count) throw new Error(`Truncated artifact: ${name}`);
+            hash.update(buffer.subarray(0, count));
+            offset += count;
+        }
+    } finally {
+        fs.closeSync(fd);
+    }
+    const digest = `sha256:${hash.digest('hex')}`;
+    return {name, size, digest, get data() {
+        const current = fs.lstatSync(filename);
+        if (!current.isFile() || current.size !== size) throw new Error(`Artifact changed: ${name}`);
+        const bytes = fs.readFileSync(filename);
+        if (asset(name, bytes).digest !== digest) throw new Error(`Artifact changed: ${name}`);
+        return bytes;
+    }};
+}
+
 function readAssets(directory, version) {
     const files = filesFor(version);
     const notices = noticesFor(version);
@@ -43,21 +81,7 @@ function readAssets(directory, version) {
     if (entries.length !== names.length || entries.some(e => !e.isFile() || !names.includes(e.name))) {
         throw new Error('Expected exactly four Tools packages and four notice files; no Lab or extra entries.');
     }
-    const result = [];
-    for (const name of Object.values(files)) {
-        const filename = path.join(directory, name);
-        const stat = fs.lstatSync(filename);
-        if (!stat.isFile() || stat.size < 512 || stat.size > 256 * 1024 * 1024) throw new Error(`Invalid artifact: ${name}`);
-        if ([files.windows, files.linux].includes(name) && stat.size > UPDATE_LIMIT) {
-            throw new Error(`Package exceeds the 128 MiB updater limit: ${name}`);
-        }
-        const data = fs.readFileSync(filename);
-        const valid = name.endsWith('.dmg') ? data.subarray(-512, -508).toString() === 'koly' :
-            name.endsWith('.exe') ? data.subarray(0, 2).toString() === 'MZ' :
-                data.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
-        if (!valid) throw new Error(`Unexpected artifact format: ${name}`);
-        result.push(asset(name, data));
-    }
+    const result = Object.values(files).map(name => packageAsset(name, path.join(directory, name)));
     const sections = [`NORYX | Uptime Tools v${version} — complete license texts\n`];
     for (const [platform, name] of Object.entries(notices)) {
         const filename = path.join(directory, name);
@@ -66,11 +90,6 @@ function readAssets(directory, version) {
         const text = new TextDecoder('utf-8', {fatal: true}).decode(fs.readFileSync(filename));
         if (text.includes('\0') || !text.includes('MIT License')) throw new Error(`Incomplete notices: ${name}`);
         sections.push(`\n========== ${platform} ==========\n${text}`);
-    }
-    for (const [platform, name] of Object.entries(LEGACY)) {
-        // Pre-0.1.4 clients can truncate larger downloads on HTTP/2.
-        const canonical = result.find(a => a.name === files[platform]);
-        if (canonical.size <= LEGACY_LIMIT) result.push(asset(name, canonical.data, true));
     }
     result.push(asset(licensesFile(version), Buffer.from(sections.join('\n'))));
     return result;
@@ -109,7 +128,7 @@ async function uploadAssets(github, repo, release, assets, sha, marker, tag) {
             if (prior.state !== 'uploaded' || prior.digest !== asset.digest) throw new Error(`Draft asset mismatch: ${asset.name}`);
             continue;
         }
-        const label = asset.compatibility ? 'Legacy updater compatibility (identical versioned package)' : asset.name.includes('macos-arm64') ? 'macOS Apple Silicon ARM64 (EXPERIMENTAL)' :
+        const label = asset.name.includes('macos-arm64') ? 'macOS Apple Silicon ARM64 (EXPERIMENTAL)' :
             asset.name.includes('macos-x64') ? 'macOS Intel x64 (EXPERIMENTAL)' : asset.name;
         const uploaded = (await github.rest.repos.uploadReleaseAsset({
             ...repo, release_id: release.id, name: asset.name, label, data: asset.data,
@@ -154,4 +173,4 @@ async function createDraft({github, context, core, directory = 'target/release-a
     await core.summary.addHeading('Release draft ready').addLink(title, release.html_url).write();
 }
 
-module.exports = { MAC_NOTICE, renderNotes, readAssets, assertOwnedDraft, createDraft};
+module.exports = { validatePackageSize, MAC_NOTICE, renderNotes, readAssets, assertOwnedDraft, createDraft};

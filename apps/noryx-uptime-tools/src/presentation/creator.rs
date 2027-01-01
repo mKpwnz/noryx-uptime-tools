@@ -331,6 +331,7 @@ impl Manager {
             }
         }
         div().tab_group()
+            .when_some(options.profile_warning.clone(), |body, message| body.child(ui.label(message, 0xF5C579, noryx_ui::FONT_META).mb_2()))
             .when_some(options.sites.iter().find(|site|site.id==self.creator.site),|body,site|body.child(ui.site_summary(&site.id,self.viewport_width,[
                 ("Map",site.name.clone()),("Capacity",format!("{}U",site.rack_capacity_u)),
                 ("Depth",format!("{:.0} mm",site.rack_depth_m*1000.)),("EDD",self.creator.edd.clone())]).mb_4()))

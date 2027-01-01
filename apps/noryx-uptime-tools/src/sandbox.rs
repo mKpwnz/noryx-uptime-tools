@@ -47,6 +47,8 @@ pub struct Options {
     pub sites: Vec<Site>,
     pub edds: Vec<Edd>,
     pub game_version: String,
+    #[serde(default)]
+    pub profile_warning: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -142,6 +144,7 @@ pub fn options(game: &Path, cache: &Path, progress: Reporter<'_>) -> Result<Opti
         sites: Vec::new(),
         edds: Vec::new(),
         game_version,
+        profile_warning: None,
     };
     crate::progress::phase(
         progress,
@@ -183,7 +186,9 @@ pub fn options(game: &Path, cache: &Path, progress: Reporter<'_>) -> Result<Opti
         }
     }
     crate::progress::phase(progress, "extra", "Reading additional native EDDs");
-    profiles::additional(game, &folder, lines, &mut result, progress)?;
+    if let Err(error) = profiles::additional(game, &folder, lines, &mut result, progress) {
+        result.profile_warning = Some(format!("Optional EDD profile unavailable: {error:#}"));
+    }
     Ok(result)
 }
 
@@ -278,17 +283,35 @@ fn fresh_equipment(value: &Msg) -> Result<()> {
     let ports = field(value, "ports")?
         .as_map()
         .context("Native ports missing")?;
-    ensure!(ports.len() <= 128, "Too many starter ports");
-    for (_, port) in ports {
-        ensure!(
-            field(field(port, "owner")?, "Edd")?.as_u64() == Some(1),
-            "Unexpected starter device"
-        );
-    }
+    validate_starter_ports(ports)?;
     ensure!(
         field(first_edd(value)?, "id")?.as_u64() == Some(1),
         "Unexpected starter EDD identity"
     );
+    Ok(())
+}
+
+fn validate_starter_ports(ports: &[(Msg, Msg)]) -> Result<()> {
+    // The native port index is u16. Large EDD profiles can exceed 128 ports.
+    ensure!(
+        ports.len() <= usize::from(u16::MAX) + 1,
+        "Starter port index space exhausted"
+    );
+    let mut ids = std::collections::BTreeSet::new();
+    for (id, port) in ports {
+        let id = id.as_u64().context("Invalid starter port ID")?;
+        ensure!(ids.insert(id), "Duplicate starter port ID {id}");
+        ensure!(
+            field(port, "index")?
+                .as_u64()
+                .is_some_and(|index| u16::try_from(index).is_ok()),
+            "Invalid starter port index for port {id}"
+        );
+        ensure!(
+            field(field(port, "owner")?, "Edd")?.as_u64() == Some(1),
+            "Port {id} does not belong to the starter EDD"
+        );
+    }
     Ok(())
 }
 
@@ -749,11 +772,32 @@ mod tests {
     }
 
     #[test]
+    fn large_starter_edd_checks_every_port() {
+        let mut ports: Vec<_> = (0..256u64)
+            .map(|i| {
+                (
+                    Msg::from(i + 1),
+                    rmpv::ext::to_value(json!({"owner":{"Edd":1},"index":i})).unwrap(),
+                )
+            })
+            .collect();
+        validate_starter_ports(&ports).unwrap();
+        ports[255].0 = Msg::from(1u64);
+        assert!(validate_starter_ports(&ports).is_err());
+        ports[255].0 = Msg::from(256u64);
+        ports[255].1 = rmpv::ext::to_value(json!({"owner":{"Edd":2},"index":255})).unwrap();
+        assert!(validate_starter_ports(&ports).is_err());
+        ports[255].1 = rmpv::ext::to_value(json!({"owner":{"Edd":1},"index":65536})).unwrap();
+        assert!(validate_starter_ports(&ports).is_err());
+    }
+
+    #[test]
     fn invalid_starting_cash_is_rejected_before_native_or_file_work() {
         let options = Options {
             sites: vec![],
             edds: vec![],
             game_version: "test".into(),
+            profile_warning: None,
         };
         for cash in [-1., f64::NAN, f64::INFINITY, 1_000_000_001.] {
             let request = Request {
@@ -780,6 +824,7 @@ mod tests {
             sites: vec![],
             edds: vec![],
             game_version: "test".into(),
+            profile_warning: None,
         };
         let request = Request {
             title: "Test".into(),

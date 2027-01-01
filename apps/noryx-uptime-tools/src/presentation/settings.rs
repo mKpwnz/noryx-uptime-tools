@@ -156,6 +156,43 @@ impl Manager {
                 .rounded(px(4.))
                 .mb_0(),
             );
+        if let Some(path) = &self.preferences.game_folder {
+            let label = if self.discovery.game.as_ref() == Some(path) {
+                "Preferred installation"
+            } else {
+                "Preferred installation unavailable"
+            };
+            content = content.child(
+                ui.row(
+                    label,
+                    crate::platform::display_path(path),
+                    ui.icon_button(
+                        "auto-game",
+                        noryx_ui::icons::IconName::Refresh,
+                        "Use automatic detection",
+                        false,
+                        !self.is_busy() && !self.has_editor_changes(),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.is_busy() || this.has_editor_changes() {
+                            return;
+                        }
+                        let mut next = this.preferences.clone();
+                        next.game_folder = None;
+                        if let Err(error) = next.save() {
+                            this.fail(error);
+                            cx.notify();
+                            return;
+                        }
+                        this.preferences = next;
+                        this.creator.invalidate();
+                        this.refresh(cx);
+                    })),
+                )
+                .rounded(px(4.))
+                .mb_0(),
+            );
+        }
         for path in self
             .discovery
             .mods

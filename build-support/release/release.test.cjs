@@ -119,7 +119,7 @@ test('published tag identities are immutable, including annotated tags', async (
 
 test('asset reader rejects missing packages, Lab extras and mislabeled DMGs', t => {
     const directory = assets(t);
-    assert.equal(readAssets(directory, version).length, 7);
+    assert.equal(readAssets(directory, version).length, 5);
     fs.writeFileSync(path.join(directory, 'component-lab.exe'), Buffer.alloc(1024));
     assert.throws(() => readAssets(directory, version), /exactly/);
     fs.unlinkSync(path.join(directory, 'component-lab.exe'));
@@ -129,11 +129,11 @@ test('asset reader rejects missing packages, Lab extras and mislabeled DMGs', t 
     assert.throws(() => readAssets(directory, version), /exactly/);
 });
 
-test('complete candidate creates a draft, uploads versioned packages, legacy aliases and complete notices and never publishes', async t => {
+test('complete candidate creates a draft, uploads versioned packages and complete notices and never publishes', async t => {
     const directory = assets(t);
     const mock = api();
     await createDraft({...mock, context, prNumber: 7, directory});
-    assert.equal(mock.uploaded.length, 7);
+    assert.equal(mock.uploaded.length, 5);
     assert.equal(mock.current().draft, true);
     assert.equal(mock.current().target_commitish, sha);
     assert.ok(mock.current().body.includes(`noryx-release-ready:${sha}`));
@@ -207,15 +207,10 @@ test('a generated untagged draft is rejected before upload or readiness', async 
 });
 
 
-test('legacy aliases have identical bytes and the versioned license asset contains every platform', t => {
+test('only versioned assets are provided and the versioned license asset contains every platform', t => {
     const directory = assets(t);
     const result = readAssets(directory, version);
-    for (const [platform, name] of Object.entries(LEGACY)) {
-        const alias = result.find(a => a.name === name);
-        const canonical = result.find(a => a.name === FILES[platform]);
-        assert.equal(alias.digest, canonical.digest);
-        assert.deepEqual(alias.data, canonical.data);
-    }
+    for (const name of Object.values(LEGACY)) assert.ok(!result.some(a => a.name === name));
     const text = result.find(a => a.name === licensesFile(version)).data.toString();
     for (const name of Object.values(noticesFor(version))) assert.ok(text.includes(name));
     fs.writeFileSync(path.join(directory, noticesFor(version).linux), Buffer.from([0xff, 0xfe, 0x00, ...Buffer.alloc(64)]));
@@ -223,19 +218,26 @@ test('legacy aliases have identical bytes and the versioned license asset contai
 });
 
 
-test('large current packages keep their download but never expose an unsafe legacy alias', t => {
+test('every platform accepts exactly 512 MiB and rejects one byte over', () => {
+    const {validatePackageSize} = require('./draft.cjs');
+    for (const name of Object.values(FILES)) {
+        validatePackageSize(name, 536870912);
+        assert.throws(() => validatePackageSize(name, 536870913), /512 MiB/);
+    }
+});
+
+test('a package changed after preflight cannot be uploaded', t => {
     const directory = assets(t);
-    fs.truncateSync(path.join(directory, FILES.windows), 32 * 1024 * 1024 + 1);
-    fs.truncateSync(path.join(directory, FILES.linux), 32 * 1024 * 1024);
-    const names = readAssets(directory, version).map(a => a.name);
-    assert.deepEqual(names.sort(), [...Object.values(FILES), LEGACY.linux, licensesFile(version)].sort());
+    const item = readAssets(directory, version).find(a => a.name === FILES.linux);
+    fs.writeFileSync(path.join(directory, item.name), Buffer.alloc(item.size));
+    assert.throws(() => item.data, /Artifact changed/);
 });
 
 test('packages outside the current updater limit fail before drafting or uploading', async t => {
     const directory = assets(t);
-    fs.truncateSync(path.join(directory, FILES.windows), 128 * 1024 * 1024 + 1);
+    fs.truncateSync(path.join(directory, FILES.windows), 512 * 1024 * 1024 + 1);
     const mock = api();
-    await assert.rejects(createDraft({...mock, context, prNumber: 7, directory}), /128 MiB/);
+    await assert.rejects(createDraft({...mock, context, prNumber: 7, directory}), /512 MiB/);
     assert.equal(mock.writes.length, 0);
 });
 

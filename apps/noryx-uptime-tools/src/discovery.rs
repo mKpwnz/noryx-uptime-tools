@@ -1,4 +1,4 @@
-//! Read-only discovery of Steam libraries, Uptime and save files. Never follows reparse points.
+//! Read-only discovery of Steam libraries, Uptime and save files. Resolve Steam directory aliases before checking individual files.
 use crate::save::{bounded_read, regular_path};
 use anyhow::{Result, ensure};
 use std::{
@@ -41,7 +41,7 @@ fn vdf_field(text: &str, field: &str) -> Vec<String> {
     let mut result = Vec::new();
     for line in text.lines().take(16384) {
         let tokens: Vec<_> = line.split('"').take(6).collect();
-        if tokens.len() >= 4 && tokens[1] == field {
+        if tokens.len() >= 4 && tokens[1].eq_ignore_ascii_case(field) {
             result.push(tokens[3].replace("\\\\", "\\"));
         }
     }
@@ -74,8 +74,35 @@ fn registry_steam() -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf16_lossy(&data[..end])))
 }
 
+impl Discovery {
+    pub fn select_game(&mut self, path: &Path) -> bool {
+        if !path.is_absolute() {
+            return false;
+        }
+        let Ok(game) = path.canonicalize() else {
+            return false;
+        };
+        let sdk = crate::platform::validator(&game);
+        if !crate::platform::game_present(&game) || !sdk.is_file() {
+            return false;
+        }
+        self.game = Some(game);
+        self.sdk = Some(sdk);
+        true
+    }
+}
+
+fn steam_directory(path: PathBuf) -> PathBuf {
+    #[cfg(unix)]
+    if let Ok(resolved) = path.canonicalize() {
+        return resolved;
+    }
+    path
+}
+
 fn from_libraries_with_progress(
     roots: &[PathBuf],
+    additional: impl FnOnce() -> Vec<PathBuf>,
     appdata: &Path,
     progress: crate::progress::Reporter<'_>,
 ) -> Discovery {
@@ -89,50 +116,19 @@ fn from_libraries_with_progress(
     if local.is_dir() {
         found.mods.push(local);
     }
-    let mut libraries: BTreeSet<PathBuf> = roots.iter().cloned().collect();
-    for root in roots.iter().take(64) {
-        for filename in ["steamapps/libraryfolders.vdf", "config/libraryfolders.vdf"] {
-            if let Ok(raw) = bounded_read(&root.join(filename), 1024 * 1024)
-                && let Ok(text) = String::from_utf8(raw)
-            {
-                libraries.extend(
-                    vdf_field(&text, "path")
-                        .into_iter()
-                        .take(64)
-                        .map(PathBuf::from),
-                );
-            }
-        }
-    }
+    // Never let an additional Steam root or a leftover game directory
+    // displace an installation recognized in the original Steam libraries.
     let mut seen = BTreeSet::new();
-    for library in libraries.into_iter().take(128) {
-        let key = library.to_string_lossy().replace('\\', "/").to_lowercase();
-        if !seen.insert(key) {
-            continue;
-        }
-        let workshop = library.join("steamapps/workshop/content").join(APP_ID);
-        found.mod_candidates.push(workshop.clone());
-        if workshop.is_dir() {
-            found.mods.push(workshop);
-        }
-        let manifest = library.join(format!("steamapps/appmanifest_{APP_ID}.acf"));
-        let Ok(raw) = bounded_read(&manifest, 1024 * 1024) else {
-            continue;
-        };
-        let Ok(text) = String::from_utf8(raw) else {
-            continue;
-        };
-        let Some(folder) = vdf_field(&text, "installdir").first().cloned() else {
-            continue;
-        };
-        if folder.is_empty() || folder.contains(['/', '\\']) || folder == ".." {
-            continue;
-        }
-        let game = library.join("steamapps/common").join(folder);
-        let sdk = crate::platform::validator(&game);
-        if crate::platform::game_present(&game) && sdk.is_file() && found.game.is_none() {
-            found.sdk = Some(sdk);
-            found.game = Some(game);
+    let mut candidates = Vec::new();
+    scan_libraries(roots, &mut found, &mut seen, &mut candidates);
+    if found.game.is_none() {
+        scan_libraries(&additional(), &mut found, &mut seen, &mut candidates);
+    }
+    if found.game.is_none() {
+        for game in candidates {
+            if found.select_game(&game) {
+                break;
+            }
         }
     }
     crate::progress::phase(
@@ -142,6 +138,71 @@ fn from_libraries_with_progress(
     );
     found.saves = list_saves(&saves_dir).unwrap_or_default();
     found
+}
+
+fn scan_libraries(
+    roots: &[PathBuf],
+    found: &mut Discovery,
+    seen: &mut BTreeSet<PathBuf>,
+    candidates: &mut Vec<PathBuf>,
+) {
+    let mut libraries: BTreeSet<PathBuf> = roots.iter().cloned().collect();
+    for root in roots.iter().take(64) {
+        for directory in ["steamapps", "config"] {
+            let filename = steam_directory(root.join(directory)).join("libraryfolders.vdf");
+            if let Ok(raw) = bounded_read(&filename, 1024 * 1024)
+                && let Ok(text) = String::from_utf8(raw)
+            {
+                libraries.extend(
+                    vdf_field(&text, "path")
+                        .into_iter()
+                        .take(64)
+                        .map(PathBuf::from)
+                        .filter(|path| path.is_absolute()),
+                );
+            }
+        }
+    }
+    for library in libraries.into_iter().take(128) {
+        let apps = steam_directory(library.join("steamapps"));
+        #[cfg(windows)]
+        let key = PathBuf::from(apps.to_string_lossy().to_lowercase());
+        #[cfg(not(windows))]
+        let key = apps.clone();
+        if !seen.insert(key) {
+            continue;
+        }
+        let workshop = apps.join("workshop/content").join(APP_ID);
+        found.mod_candidates.push(workshop.clone());
+        if workshop.is_dir() {
+            found.mods.push(workshop);
+        }
+        if found.game.is_some() {
+            continue;
+        }
+        let manifest = apps.join(format!("appmanifest_{APP_ID}.acf"));
+        if cfg!(target_os = "linux") && matches!(manifest.try_exists(), Ok(false)) {
+            candidates.push(apps.join("common/Uptime"));
+            continue;
+        }
+        let Ok(raw) = bounded_read(&manifest, 1024 * 1024) else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(raw) else {
+            continue;
+        };
+        let Some(folder) = vdf_field(&text, "installdir").into_iter().next() else {
+            continue;
+        };
+        if !matches!(
+            Path::new(&folder).components().next(),
+            Some(std::path::Component::Normal(_))
+        ) || folder.contains(['/', '\\', ':'])
+        {
+            continue;
+        }
+        found.select_game(&apps.join("common").join(folder));
+    }
 }
 
 pub fn detect() -> Discovery {
@@ -154,16 +215,20 @@ pub fn detect_with_progress(progress: crate::progress::Reporter<'_>) -> Discover
         "discover",
         "Detecting Steam libraries and the Uptime installation",
     );
-    let mut roots = crate::platform::steam_roots();
+    let roots = crate::platform::steam_roots();
+    #[cfg(windows)]
+    let mut roots = roots;
     #[cfg(windows)]
     if let Some(root) = registry_steam() {
         roots.push(root);
     }
+    #[cfg(windows)]
     for name in ["ProgramFiles(x86)", "ProgramFiles"] {
         if let Some(path) = std::env::var_os(name) {
             roots.push(PathBuf::from(path).join("Steam"));
         }
     }
+    #[cfg(windows)]
     for drive in b'A'..=b'Z' {
         for folder in ["Steam", "SteamLibrary", "Games/Steam"] {
             let path = PathBuf::from(format!("{}:/{folder}", drive as char));
@@ -177,7 +242,11 @@ pub fn detect_with_progress(progress: crate::progress::Reporter<'_>) -> Discover
         .into_iter()
         .filter_map(|path| path.canonicalize().ok())
         .collect();
-    from_libraries_with_progress(&roots, &appdata, progress)
+    #[cfg(target_os = "linux")]
+    let additional = crate::platform::additional_steam_roots;
+    #[cfg(not(target_os = "linux"))]
+    let additional = Vec::new;
+    from_libraries_with_progress(&roots, additional, &appdata, progress)
 }
 
 fn beta_root(path: &Path) -> Option<&Path> {
@@ -393,6 +462,108 @@ fn separate_beta_library() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_steam_library_and_preferred_game() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let steam = root.join("steam");
+        let external = root.join("Mounted Library");
+        let apps = external.join("steamapps");
+        std::fs::create_dir_all(steam.join("config"))?;
+        std::fs::create_dir_all(&apps)?;
+        #[cfg(unix)]
+        let referred = {
+            let alias = root.join("steam-alias");
+            std::os::unix::fs::symlink(&external, &alias)?;
+            alias
+        };
+        #[cfg(windows)]
+        let referred = external.clone();
+        std::fs::write(
+            steam.join("config/libraryfolders.vdf"),
+            format!(
+                r#""Path" "{}""#,
+                referred
+                    .display()
+                    .to_string()
+                    .replace('\\', "/")
+                    .trim_start_matches("//?/")
+            ),
+        )?;
+        std::fs::write(
+            apps.join(format!("appmanifest_{APP_ID}.acf")),
+            r#""InstallDir" "Uptime""#,
+        )?;
+        let game = apps.join("common/Uptime");
+        let custom = root.join("Other installation");
+        for path in [&game, &custom] {
+            let sdk = crate::platform::validator(path);
+            std::fs::create_dir_all(sdk.parent().unwrap())?;
+            std::fs::write(sdk, [])?;
+            let frontend = path.join(if cfg!(windows) {
+                "Uptime.exe"
+            } else if cfg!(target_os = "macos") {
+                "Uptime.app/Contents/MacOS/Uptime"
+            } else {
+                "Uptime.x86_64"
+            });
+            std::fs::create_dir_all(frontend.parent().unwrap())?;
+            std::fs::write(frontend, [])?;
+        }
+        let detect =
+            || from_libraries_with_progress(std::slice::from_ref(&steam), Vec::new, &root, &|_| {});
+        let mut result = detect();
+        assert_eq!(result.game, Some(game.canonicalize()?));
+        assert!(!result.select_game(&root));
+        assert_eq!(result.game, Some(game.canonicalize()?));
+        assert!(result.select_game(&custom));
+        assert_eq!(result.sdk, Some(crate::platform::validator(&custom)));
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::remove_file(apps.join(format!("appmanifest_{APP_ID}.acf")))?;
+            assert_eq!(detect().game, Some(game.canonicalize()?));
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn registered_installation_wins_before_looking_for_fallbacks() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let stale = root.join("a-stale");
+        let primary = root.join("z-primary");
+        let extra = root.join("b-extra");
+        for library in [&stale, &primary, &extra] {
+            let apps = library.join("steamapps");
+            let game = apps.join("common/Uptime");
+            std::fs::create_dir_all(game.join("ModSDK/bin"))?;
+            std::fs::write(game.join("Uptime.x86_64"), [])?;
+            std::fs::write(crate::platform::validator(&game), [])?;
+            if library != &stale {
+                std::fs::write(
+                    apps.join(format!("appmanifest_{APP_ID}.acf")),
+                    r#""installdir" "Uptime""#,
+                )?;
+            }
+        }
+        for roots in [
+            [stale.clone(), primary.clone()],
+            [primary.clone(), stale.clone()],
+        ] {
+            let result = from_libraries_with_progress(
+                &roots,
+                || panic!("existing installation must win"),
+                root,
+                &|_| {},
+            );
+            assert_eq!(result.game, Some(primary.join("steamapps/common/Uptime")));
+        }
+        let result = from_libraries_with_progress(&[stale], || vec![extra.clone()], root, &|_| {});
+        assert_eq!(result.game, Some(extra.join("steamapps/common/Uptime")));
+        Ok(())
+    }
 
     #[test]
     fn steam_vdf_paths_decode_backslashes_and_ignore_other_fields() {
