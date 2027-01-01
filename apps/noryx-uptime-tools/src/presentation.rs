@@ -338,11 +338,15 @@ impl Manager {
         self.status = "Refreshing your save library…".into();
         self.error = false;
         self.plan = None;
+        let preferred = self.preferences.game_folder.clone();
         let task = cx.background_spawn(async move {
             drop(progress.try_send("Detecting Steam libraries, Uptime and saved snapshots".into()));
-            let result = discovery::detect_with_progress(&|message| {
+            let mut result = discovery::detect_with_progress(&|message| {
                 drop(progress.try_send(message.to_owned()));
             });
+            if let Some(path) = preferred {
+                result.select_game(&path);
+            }
             drop(progress.try_send(format!(
                 "Found {} snapshots and {} mod locations",
                 result.saves.len(),

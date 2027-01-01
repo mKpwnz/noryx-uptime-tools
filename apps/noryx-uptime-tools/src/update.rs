@@ -28,7 +28,7 @@ const ASSET: &str = "noryx-uptime-tools-linux-x64.AppImage";
 const ASSET: &str = "noryx-uptime-tools-macos-arm64";
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 const ASSET: &str = "noryx-uptime-tools-macos-x64";
-const MAX_EXE: u64 = 128 * 1024 * 1024;
+const MAX_EXE: u64 = 512 * 1024 * 1024;
 const BLOCK: usize = 65536;
 
 #[derive(Clone, Debug, Serialize)]
@@ -778,6 +778,16 @@ mod tests {
         assert!(parse_release(&data, "0.1.1").is_err());
         assert!(parse_release(&release(), "0.1.1").unwrap().is_some());
         assert!(!trusted_asset(&url.replace("v0.1.2/", "v0.1.3/"), "v0.1.2"));
+    }
+
+    #[test]
+    fn accepts_exactly_512_mib_and_rejects_one_byte_over() {
+        let mut data = release();
+        let limit = 536_870_912u64;
+        data["assets"][0]["size"] = limit.into();
+        assert_eq!(parse_release(&data, "0.1.1").unwrap().unwrap().size, limit);
+        data["assets"][0]["size"] = (limit + 1).into();
+        assert!(parse_release(&data, "0.1.1").is_err());
     }
 
     #[test]
