@@ -29,26 +29,33 @@ impl Theme {
         div()
             .id(id)
             .group(id)
-            .w(px(32.))
-            .h(px(28.))
-            .rounded(px(6.))
+            .size(px(34.))
+            .flex_none()
+            .cursor_pointer()
+            .rounded(px(CONTROL_RADIUS))
             .flex()
             .items_center()
             .justify_center()
             .text_color(ui.rgb(TEXT))
             .when(hovered, |style| {
-                style.bg(ui.rgb(if close { 0xC42B1C } else { SURFACE }))
+                style.bg(ui.rgb(if close { 0xC42B1C } else { HOVER }))
             })
             .hover(|style| {
                 style
-                    .bg(ui.rgb(if close { 0xC42B1C } else { SURFACE }))
+                    .bg(ui.rgb(if close { 0xC42B1C } else { HOVER }))
                     .text_color(ui.rgb(if close { 0xFFFFFF } else { TEXT }))
             })
             .child(
                 svg()
                     .path(icon)
                     .size(px(16.))
-                    .text_color(ui.rgb(if hovered && close { 0xFFFFFF } else { TEXT }))
+                    .text_color(ui.rgb(if hovered && close {
+                        0xFFFFFF
+                    } else if hovered {
+                        TEXT
+                    } else {
+                        MUTED
+                    }))
                     .group_hover(id, |style| {
                         style.text_color(ui.rgb(if close { 0xFFFFFF } else { TEXT }))
                     }),

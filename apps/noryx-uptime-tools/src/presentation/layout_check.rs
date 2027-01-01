@@ -35,22 +35,30 @@ pub(super) fn manager(window: &mut Window, cx: &mut Context<Manager>) -> Manager
     {
         for snapshot in 0..3 {
             manager.discovery.saves.push(SaveEntry {
-                path: format!("synthetic-{index}-{snapshot}.save").into(),
+                path: if index == 4 {
+                    format!("branches/beta/synthetic-{index}-{snapshot}.save").into()
+                } else {
+                    format!("synthetic-{index}-{snapshot}.save").into()
+                },
                 label: "Synthetic snapshot".into(),
-                modified_secs: 0,
+                modified_secs: 1_798_500_000,
                 name: if snapshot == 0 {
                     format!("{name} - NORYX Modded")
                 } else {
                     "Day 15".into()
                 },
                 thread_id: format!("synthetic-run-{index}"),
-                thread_name: name.into(),
+                thread_name: if index == 4 {
+                    format!("[BETA] {name}")
+                } else {
+                    name.into()
+                },
                 scenario: scenario.into(),
                 site: "Campus".into(),
                 cash: Some(127823.),
                 day: Some(15),
                 modded: Some(true),
-                customer_count: None,
+                customer_count: Some(12),
             });
         }
     }
@@ -78,12 +86,12 @@ pub(super) fn schedule(handle: ManagerWindow, folder: PathBuf, cx: &mut App) {
             if let (Some(root),Some(fixture))=(std::env::var_os("NORYX_AUDIT_MODS"),std::env::var_os("NORYX_AUDIT_SYNTHETIC")){
                 let business = std::env::var_os("NORYX_CUSTOMER_AUDIT").is_some();
                 let catalog=cx.background_spawn(async move {
-                    let path=PathBuf::from(root);
+                    let path=PathBuf::from(&root);
                     if business && path.join("manifest.json").is_file() {
                         let package=crate::explorer::Package::read(path,&mut 4096)?;
                         Ok::<_,anyhow::Error>(crate::explorer::Catalog{packages:vec![package],warnings:vec![]})
                     } else {
-                        Ok(crate::explorer::Catalog::scan(&[path]))
+                        Ok(crate::explorer::Catalog::scan(&std::env::split_paths(&root).collect::<Vec<_>>()))
                     }
                 }).await?;
                 let saved=save::read(&PathBuf::from(fixture))?;
@@ -91,6 +99,7 @@ pub(super) fn schedule(handle: ManagerWindow, folder: PathBuf, cx: &mut App) {
                 let (i,j)=if business {(0,0)} else {catalog.packages.iter().enumerate().find_map(|(i,p)|p.models.iter().position(|m|m.id=="nx-aero-1").map(|j|(i,j))).ok_or_else(||anyhow::anyhow!("No local preview fixture"))?};
                 handle.update(cx,|this,_,cx|{
                     this.explorer.catalog=catalog;
+                    this.explorer.loaded=(0..this.explorer.catalog.packages.len()).collect();
                     this.page=Page::Explorer;
                     this.choose_model(usize::MAX,0,cx);
                 })?;
@@ -98,7 +107,7 @@ pub(super) fn schedule(handle: ManagerWindow, folder: PathBuf, cx: &mut App) {
                     &["open-case","customers","customer-workloads","workload-details","workload-metadata","server","server-workloads","customer-profile","customer-back"][..]
                 }else if std::env::var_os("NORYX_STUDIO_AUDIT").is_some(){
                     &["open-case","workloads","customer-workloads"][..]
-                }else{&["mods","studio","rear","specs","open-case","overview","placement","inventory","network","customers","workloads","checks"][..]};
+                }else{&["mods","studio","rear","ports","specs","open-case","rack-loading","projects","rack","sources","device","styles","replace","group","map","overview","cdn","placement","inventory","network","customers","workloads","checks"][..]};
                 for &stage in stages{
                     if stage=="open-case" && open_case.is_none(){continue;}
                     handle.update(cx,|this,window,cx|{
@@ -110,15 +119,51 @@ pub(super) fn schedule(handle: ManagerWindow, folder: PathBuf, cx: &mut App) {
                             this.explorer.camera.pitch=0.;
                             this.explorer.camera.markers=true;
                             this.render_model(cx);
-                        }else if stage=="specs"{this.explorer.details=true;}else if stage!="mods"{
+                        }else if stage=="rack-loading"{
+                        this.page=Page::Rack;
+                    }else if matches!(stage,"projects"|"rack"){
+                            if stage=="projects"{
+    // Keep this synthetic layout run independent of the size of the local catalogs.
+    for package in &mut this.explorer.catalog.packages {
+        package.models.retain(|m|m.id.starts_with("nx-ring-1u-") || m.id.starts_with("nx-finger-1u-") || m.id.starts_with("nx-aero-1"));
+    }
+}
+this.audit_rack(stage=="rack",cx)?;
+                        }else if stage=="sources"{
+this.planner.sources_open=true;
+}else if matches!(stage,"device"|"styles"|"replace"){this.audit_context(stage);
+}else if stage=="group"{
+this.audit_group()?;
+}else if stage=="map"{
+this.audit_floor()?;
+}else if stage=="ports"{this.explorer.property_tab=1;}else if stage=="specs"{this.explorer.property_tab=2;}else if stage!="mods"{
                             this.page=Page::ModManager;
                             if this.loaded.is_none(){
                                 this.selected_save=Some(this.discovery.saves[0].path.clone());
                                 this.loaded=Some(save::decode(saved.raw.clone())?);
-                                this.sync_editor(cx);
-                            }
+this.sync_editor(cx);
+if !business {
+    // Exercise overflow and a real two-sided model in this in-memory fixture.
+    let state=&mut this.editor.beta;
+    if let Some(first)=state.table_records[0].first()
+        && let Some(server)=state.analysis.records.iter_mut().find(|r|&r.id==first){
+        server.facts.retain(|(k,_)|!matches!(k.as_str(),"Model name"|"Model pack"|"Model model"));
+        server.facts.extend([("Model name".into(),"NORYX NX-AERO-1".into()),("Model pack".into(),"com.noryx.hardware.servers".into()),("Model model".into(),"nx-aero-1".into())]);
+    }
+    if let Some(record)=state.analysis.records.iter().find(|r|r.area==Area::Network).cloned(){
+        for n in 1..=60{
+            let mut row=record.clone();
+            row.id=format!("sample-{n}");
+            row.title=format!("Switch {n}");
+            state.analysis.records.push(row);
+        }
+    }
+    state.populate_tables(cx);
+}
+}
                             let section=match stage{
                                 "placement"=>Section::Service(Service::Databases),
+"cdn"=>Section::Service(Service::Cdn),
                                 "inventory"=>Section::Beta(Area::Hardware),
                                 "network"=>Section::Beta(Area::Network),
                                 "customers"|"customer-workloads"=>Section::Beta(Area::Customers),
@@ -146,6 +191,8 @@ pub(super) fn schedule(handle: ManagerWindow, folder: PathBuf, cx: &mut App) {
                                 this.back_from_record(window, cx);
                             } else {
                                 this.editor_navigate(section,window,cx);
+if stage=="inventory"{ this.editor.beta.tables[0].update(cx,|table,cx| table.select_row(0,cx));this.inventory_preview(cx); }
+if stage=="network" { this.editor.beta.tables[1].update(cx,|table,cx| table.select_row(0,cx)); }
                             }
                             if stage=="customer-workloads"{
                                 let records = &this.editor.beta.analysis.records;
@@ -158,9 +205,12 @@ pub(super) fn schedule(handle: ManagerWindow, folder: PathBuf, cx: &mut App) {
                         Ok::<_,anyhow::Error>(())
                     })??;
                     let mut ready = false;
-                    for _ in 0..300 {
+                    for _ in 0..800 {
                         Timer::after(std::time::Duration::from_millis(100)).await;
-                        ready = handle.update(cx,|this,_,_| !this.explorer.rendering && (stage=="mods" || this.page!=Page::Explorer || this.explorer.image.is_some()))?;
+ready = handle.update(cx,|this,_,_| {
+    if stage=="inventory" && !this.editor.beta.preview.ready_for_audit(){return false;}
+    stage=="rack-loading" || this.audit_rack_ready() && !this.explorer.rendering && (stage=="mods" || this.page!=Page::Explorer || this.explorer.image.is_some())
+})?;
                         if ready { break; }
                     }
                     anyhow::ensure!(ready,"Timed out waiting for {stage}");
@@ -186,18 +236,32 @@ pub(super) fn schedule(handle: ManagerWindow, folder: PathBuf, cx: &mut App) {
                 return Ok(());
             }
             for (stage, snapshots) in [
+                ("home", false),
                 ("update-available", false),
                 ("savegames", false),
                 ("status-long", false),
                 ("sandbox", false),
                 ("snapshots", true),
+                ("game-settings",false),("save-settings",false),("about-settings",false),("rack-settings", false),
                 ("settings", false),
             ] {
                 handle.update(cx, |this, _window, cx| {
                     TextAudit::clear(cx);
                     this.page = match stage {
+                        "home" => Page::Home,
                         "sandbox" => Page::Sandbox,
-                        "settings" => Page::Settings,
+                        "game-settings"|"save-settings"|"about-settings" => {
+this.settings_section=match stage {"game-settings"=>settings::Section::Installation,"save-settings"=>settings::Section::Saves,_=>settings::Section::About};
+Page::Settings
+}
+"rack-settings" => {
+                            this.settings_section=settings::Section::RackStudio;
+                            Page::Settings
+                        }
+                        "settings" => {
+                            this.settings_section=settings::Section::General;
+                            Page::Settings
+                        }
                         _ => Page::ModManager,
                     };
                     this.updater.available = if stage == "update-available" {
@@ -252,17 +316,17 @@ pub(super) fn schedule(handle: ManagerWindow, folder: PathBuf, cx: &mut App) {
                 let scenario: Vec<_> = records
                     .iter()
                     .filter(|record| {
-                        if matches!(stage, "savegames" | "update-available" | "status-long") {
+                        if matches!(stage, "savegames" | "snapshots" | "update-available" | "status-long") {
                             record.text == "NORYX Game Hosting - Final Test"
                         } else {
-                            record.text.contains("From Co-op")
+                            record.text.contains("Day 15")
                         }
                     })
                     .collect();
                 anyhow::ensure!(
                     matches!(
                         stage,
-                        "settings" | "sandbox"
+                        "game-settings"|"save-settings"|"about-settings"|"settings" | "rack-settings" | "sandbox" | "home"
                     ) || (!scenario.is_empty()
                         && scenario.iter().all(|record| record.width >= 180.
                             && record.height < 160.
@@ -290,5 +354,5 @@ fn demo_update() -> Result<crate::update::Release> {
         "assets": [{ "name": "noryx-uptime-tools.exe", "state": "uploaded",
             "browser_download_url": "https://github.com/mKpwnz/noryx-uptime-tools/releases/download/v0.1.12/noryx-uptime-tools.exe",
             "digest": format!("sha256:{}", "0".repeat(64)), "size": 1024 }]
-    }), env!("CARGO_PKG_VERSION"))?.ok_or_else(|| anyhow::anyhow!("Demo update not available"))
+    }), "0.1.11")?.ok_or_else(|| anyhow::anyhow!("Demo update not available"))
 }

@@ -321,8 +321,60 @@ pub fn add(save: &Save, packs: &[ActivePack]) -> Result<Vec<u8>> {
 }
 
 pub fn change(save: &Save, packs: &[ActivePack], removals: &[String]) -> Result<Vec<u8>> {
+    registry_change(save, packs, removals, &[])
+}
+
+/// Only used on the private placement copy, before native load and verification.
+pub(crate) fn rack_locks(save: &Save, locks: &[ActivePack]) -> Result<Vec<u8>> {
+    let (updates, added): (Vec<_>, Vec<_>) = locks
+        .iter()
+        .cloned()
+        .partition(|p| save.active.iter().any(|a| a.id == p.id));
+    registry_change(save, &added, &[], &updates)
+}
+fn compare_registry_fields(
+    expected: &Value,
+    actual: &Value,
+    label: &str,
+    root: bool,
+) -> Result<()> {
+    if expected == actual {
+        return Ok(());
+    }
+    let (Value::Map(before), Value::Map(after)) = (expected, actual) else {
+        bail!(
+            "The record layout for {label} changed. Use a snapshot from the installed game version."
+        );
+    };
+    // decode_named has already validated unique string keys on registry maps.
+    for (key, value) in before {
+        let name = key.as_str().context("Unknown registry key")?;
+        if root && name == "active" {
+            continue;
+        }
+        let found = field(actual, name).with_context(|| {
+            format!("Uptime omitted {name} from {label}. Check the game and mod versions.")
+        })?;
+        ensure!(
+            found == value,
+            "Uptime changed '{name}' in {label}. Check the installed version and source before retrying."
+        );
+    }
     ensure!(
-        !packs.is_empty() || !removals.is_empty(),
+        before.len() == after.len(),
+        "Uptime added a field to {label}. Use a snapshot from the installed game version."
+    );
+    Ok(())
+}
+
+fn registry_change(
+    save: &Save,
+    packs: &[ActivePack],
+    removals: &[String],
+    updates: &[ActivePack],
+) -> Result<Vec<u8>> {
+    ensure!(
+        !packs.is_empty() || !removals.is_empty() || !updates.is_empty(),
         "Select a mod change"
     );
     ensure!(
@@ -353,6 +405,31 @@ pub fn change(save: &Save, packs: &[ActivePack], removals: &[String]) -> Result<
         .filter(|(_, record)| !removed.contains(&record.id))
         .map(|(value, _)| value.clone())
         .collect();
+    ensure!(
+        updates.len() <= 128 && (updates.is_empty() || removed.is_empty()),
+        "Invalid update batch"
+    );
+    for update in updates {
+        let i = save
+            .active
+            .iter()
+            .position(|p| p.id == update.id)
+            .context("Missing update target")?;
+        let row = active.get_mut(i).context("Missing active entry")?;
+        let fields = rmpv::ext::to_value(serde_json::to_value(update)?)?;
+        for key in [
+            "version",
+            "hash",
+            "workshop_id",
+            "client_required",
+            "affects_gameplay",
+            "kinds",
+        ] {
+            set(row, key, field(&fields, key)?.clone()).with_context(|| {
+                format!("Cannot safely update {} in this save format", update.id)
+            })?;
+        }
+    }
     let mut ids: BTreeSet<_> = save.active.iter().map(|p| p.id.clone()).collect();
     for pack in packs {
         ensure!(
@@ -457,6 +534,7 @@ pub fn content_references(save: &Save, id: &str) -> Result<Vec<String>> {
         "gateways",
         "security_appliances",
         "patch_panels",
+        "cable_managers",
         "racks",
         "spares",
         "pending_spare_orders",
@@ -571,6 +649,80 @@ mod tests {
         let mut bytes = b"CSIMC".to_vec();
         rmpv::encode::write_value(&mut bytes, &Value::Map(rows)).expect("Fixture encoding");
         bytes
+    }
+
+    #[test]
+    fn rack_preserves_marker_without_masking_world_changes() -> Result<()> {
+        let make = |marker: Value, scenario: &str| -> Result<Save> {
+            let bytes = fixture();
+            let mut value = rmpv::decode::read_value(&mut Cursor::new(&bytes[5..]))?;
+            set(&mut value, "scenario_id", scenario.into())?;
+            let Value::Map(mut pairs) = value else {
+                unreachable!()
+            };
+            pairs.insert(0, ("diag_marker".into(), marker));
+            let mut raw = bytes[..5].to_vec();
+            rmpv::encode::write_value(&mut raw, &Value::Map(pairs))?;
+            decode(raw)
+        };
+        let source = make(Value::Binary(vec![4, 1, 2]), "original")?;
+        let restored = make(Value::Nil, "original")?.preserve_rack_marker(&source)?;
+        assert_eq!(restored.raw, source.raw);
+        source.check_rack_roundtrip(&restored, false, true)?;
+        let changed = make(29.into(), "changed")?.preserve_rack_marker(&source)?;
+        assert!(source.check_rack_roundtrip(&changed, false, true).is_err());
+        assert!(decode(fixture())?.preserve_rack_marker(&source).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rack_registry_accepts_only_equivalent_maps() -> Result<()> {
+        let source = decode(add(&decode(fixture())?, &[pack()])?)?;
+        let mut mods = source.mods.clone();
+        let mut rows = field(&mods, "active")?.as_array().unwrap().clone();
+        let Value::Map(fields) = &mut rows[0] else {
+            unreachable!()
+        };
+        fields.reverse();
+        set(&mut mods, "active", rows.clone().into())?;
+        let restored = source
+            .test_registry(mods.clone())?
+            .checked_rack_registry(&source)?;
+        assert_eq!(restored.raw, source.raw);
+        for (name, value) in [
+            ("hash", "wrong".into()),
+            ("version", "9.9.9".into()),
+            ("workshop_id", 321.into()),
+        ] {
+            let mut altered = rows.clone();
+            set(&mut altered[0], name, value)?;
+            set(&mut mods, "active", altered.into())?;
+            assert!(
+                source
+                    .test_registry(mods.clone())?
+                    .checked_rack_registry(&source)
+                    .is_err()
+            );
+        }
+        let mut unknown = source.mods.clone();
+        set(&mut unknown, "future_registry_field", true.into())?;
+        assert!(
+            source
+                .test_registry(unknown)?
+                .checked_rack_registry(&source)
+                .is_err()
+        );
+        let mut newer = source.raw.clone();
+        newer[4] = 68;
+        assert!(
+            decode(newer)?
+                .checked_rack_registry(&source)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("CSIM 68")
+        );
+        Ok(())
     }
 
     fn pack() -> ActivePack {
@@ -730,7 +882,345 @@ pub fn legacy_header(raw: &[u8]) -> bool {
 
 pub mod analysis;
 pub mod editing;
+// A native purchase queues events without advancing the simulation. Only the
+// pending count can increase. Never replace the runner's event or script data.
+fn verify_pending_events(
+    mut old: Value,
+    new: Value,
+    before: Value,
+    after: Value,
+    now: Value,
+) -> Result<()> {
+    let events = before
+        .as_array()
+        .context("Unsupported original event history")?;
+    let current = after
+        .as_array()
+        .context("Unsupported event history after placement")?;
+    // Uptime retains the newest 500 events. The script counter, not a
+    // heuristic match of repeated events, determines how many were appended.
+    let pending = |state: &Value| -> Result<usize> {
+        field(state, "unbatched_events")?
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .context("Invalid script event count")
+    };
+    let count = pending(&old)?;
+    let next = pending(&new)?;
+    ensure!(
+        count <= events.len() && next <= current.len(),
+        "The purchase would discard pending Lua events. Select fewer components or racks."
+    );
+    let appended = next
+        .checked_sub(count)
+        .context("Pending Lua events disappeared during purchase")?;
+    let retained = current.len() - appended;
+    ensure!(
+        retained <= events.len()
+            && (retained == events.len() || (current.len() == 500 && events.len() <= 500)),
+        "Unexpected event history length during purchase"
+    );
+    let (history, added) = current.split_at(retained);
+    ensure!(
+        events.ends_with(history),
+        "An existing event was modified during purchase"
+    );
+    ensure!(
+        !added.is_empty() && added.iter().all(|e| e["at"] == now && e["event"].is_map()),
+        "Unexpected script event during purchase"
+    );
+    let Value::Map(ref mut entries) = old else {
+        anyhow::bail!("Unsupported script runtime")
+    };
+    let mut matched = 0;
+    for (key, value) in entries {
+        if key.as_str() == Some("unbatched_events") {
+            matched += 1;
+            *value = Value::from(next as u64);
+        }
+    }
+    ensure!(
+        matched == 1 && old == new,
+        "Script state or event count changed unexpectedly. Placement stopped."
+    );
+    Ok(())
+}
+
+#[test]
+fn rack_script_state_is_strict() {
+    let runtime = |count: u64, state: u64| {
+        Value::Map(vec![
+            ("unbatched_events".into(), count.into()),
+            ("state".into(), state.into()),
+        ])
+    };
+    let event = Value::Map(vec![
+        ("at".into(), 0.into()),
+        (
+            "event".into(),
+            Value::Map(vec![("ItemRacked".into(), 1.into())]),
+        ),
+    ]);
+    let check = |new, first| {
+        verify_pending_events(
+            runtime(1, 7),
+            new,
+            Value::Array(vec![event.clone()]),
+            Value::Array(vec![first, event.clone()]),
+            0.into(),
+        )
+    };
+    assert!(check(runtime(2, 7), event.clone()).is_ok());
+    assert!(check(runtime(3, 7), event.clone()).is_err());
+    assert!(check(runtime(2, 8), event.clone()).is_err());
+    assert!(check(runtime(2, 7), Value::Nil).is_err());
+    let full = vec![event.clone(); 500];
+    let rollover = |history: Vec<Value>, pending| {
+        verify_pending_events(
+            runtime(pending, 7),
+            runtime(pending + 1, 7),
+            Value::Array(full.clone()),
+            Value::Array(history),
+            0.into(),
+        )
+    };
+    assert!(rollover(full.clone(), 1).is_ok());
+    assert!(rollover(full.clone(), 500).is_err());
+    let mut changed = full.clone();
+    changed[120] = Value::Nil;
+    assert!(rollover(changed, 1).is_err());
+    assert!(rollover(full[1..].to_vec(), 1).is_err());
+}
 impl Save {
+    // Native loading may initialize missing runtime structures. Reject unrelated changes
+    // and dropped extension fields rather than treating a successful Load as sufficient.
+    /// Restore the empty cart's exact revision and delivery selection after
+    /// a private accessory order. Never discard an existing or remaining line.
+    pub(crate) fn restore_rack_cart(&self, before: &Self) -> Result<Self> {
+        let old = before.section("cart")?;
+        let mut current = self.section("cart")?;
+        ensure!(
+            old["lines"].as_array().is_some_and(Vec::is_empty),
+            "Cart must be empty"
+        );
+        for key in ["version", "delivery_az"] {
+            set(&mut current, key, field(&old, key)?.clone())?;
+        }
+        ensure!(old == current, "Unexpected cart changes after purchase");
+        let (a, b) = self.spans["cart"];
+        let (c, d) = before.spans["cart"];
+        let mut bytes = self.raw.clone();
+        bytes.splice(a..b, before.raw[c..d].iter().copied());
+        decode(bytes)
+    }
+    #[cfg(test)]
+    pub(crate) fn with_history(&self, n: usize) -> Result<Self> {
+        let mut bytes = self.raw.clone();
+        let value = self.section("events")?;
+        let events = value.as_array().unwrap();
+        let mut buf = Vec::new();
+        rmpv::encode::write_value(
+            &mut buf,
+            &Value::Array(events.iter().cycle().take(n).cloned().collect()),
+        )?;
+        let (a, b) = self.spans["events"];
+        bytes.splice(a..b, buf);
+        decode(bytes)
+    }
+    #[cfg(test)]
+    pub(crate) fn with_test_marker(&self) -> Result<Self> {
+        let &(a, b) = self
+            .spans
+            .get("diag_marker")
+            .context("Missing fixture marker")?;
+        let mut bytes = self.raw.clone();
+        bytes.splice(a..b, [0xc4, 3, 0x11, 0x22, 0x33]);
+        decode(bytes)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_registry(&self, mods: Value) -> Result<Self> {
+        let mut bytes = self.raw.clone();
+        let mut encoded = Vec::new();
+        rmpv::encode::write_value(&mut encoded, &mods)?;
+        bytes.splice(self.span.0..self.span.1, encoded);
+        decode(bytes)
+    }
+
+    // MessagePack field order is not significant for named maps. Array order
+    // (including mod load order) and unknown values are still significant.
+    pub(crate) fn checked_rack_registry(self, source: &Self) -> Result<Self> {
+        ensure!(
+            self.raw[4] == source.raw[4],
+            "This snapshot uses CSIM {}, but the installed runner writes CSIM {}. Save a separate copy in the current game version and use that copy.",
+            source.raw[4],
+            self.raw[4]
+        );
+        self.preserve_registry(source)
+    }
+
+    pub(crate) fn preserve_registry(mut self, source: &Self) -> Result<Self> {
+        if self.mods == source.mods {
+            return Ok(self);
+        }
+        let expected = field(&source.mods, "active")?
+            .as_array()
+            .context("Missing approved mod list")?;
+        let actual = field(&self.mods, "active")?
+            .as_array()
+            .context("Missing runner mod list")?;
+        for (i, lock) in source.active.iter().enumerate() {
+            let found = self.active.get(i).with_context(|| {
+                format!(
+                    "Uptime dropped {} v{}. Check the installed mod version and source.",
+                    lock.id, lock.version
+                )
+            })?;
+            ensure!(
+                lock.id == found.id,
+                "The active mod list differs at position {}. Expected {}, found {}. Check the installed versions and mod order.",
+                i + 1,
+                lock.id,
+                found.id
+            );
+            ensure!(
+                lock.version == found.version,
+                "{} needs v{} but Uptime loaded v{}. Check the installed mod version.",
+                lock.id,
+                lock.version,
+                found.version
+            );
+            compare_registry_fields(&expected[i], &actual[i], &lock.id, false)?;
+        }
+        if let Some(extra) = self.active.get(expected.len()) {
+            bail!(
+                "Uptime added an unapproved mod, {} v{}. Check the mod selection.",
+                extra.id,
+                extra.version
+            );
+        }
+        compare_registry_fields(&source.mods, &self.mods, "the mod registry", true)?;
+        // Restore the exact approved encoding so the independent world check
+        // and the subsequent native reload both see the reviewed registry.
+        self.raw.splice(
+            self.span.0..self.span.1,
+            source.raw[source.span.0..source.span.1].iter().copied(),
+        );
+        decode(self.raw)
+    }
+
+    // A native session can replace the source diagnostic marker. Restore only its
+    // encoded value before verification, leaving all other sections under review.
+    pub(crate) fn preserve_rack_marker(mut self, source: &Self) -> Result<Self> {
+        // Campus bootstrap logs a hauler probe before the first command.
+        // Preserve the source flag only for this one verified bool transition.
+        if let (Some(&(a, b)), Some(&(c, d))) = (
+            self.spans.get("hauler_probe_logged"),
+            source.spans.get("hauler_probe_logged"),
+        ) && self.raw[a..b] == [0xc3]
+            && source.raw[c..d] == [0xc2]
+        {
+            self.raw[a] = 0xc2;
+            self.source_hash = hash(&self.raw);
+        }
+        match (
+            self.spans.get("diag_marker"),
+            source.spans.get("diag_marker"),
+        ) {
+            (Some(&(a, b)), Some(&(c, d))) if self.raw[a..b] != source.raw[c..d] => {
+                self.raw.splice(a..b, source.raw[c..d].iter().copied());
+                decode(self.raw)
+            }
+            (Some(_), Some(_)) | (None, None) => Ok(self),
+            _ => anyhow::bail!(
+                "The runner changed the snapshot structure (diagnostic marker missing). No purchase was saved."
+            ),
+        }
+    }
+
+    pub(crate) fn check_rack_roundtrip(
+        &self,
+        native: &Save,
+        verified_cassettes: bool,
+        after_purchase: bool,
+    ) -> Result<()> {
+        for (key, &(a, b)) in &self.spans {
+            let &(c, d) = native
+                .spans
+                .get(key)
+                .with_context(|| format!("Runner omitted {key}. Placement is unavailable."))?;
+            if key == "mod_runtime"
+                && after_purchase
+                && self
+                    .active
+                    .iter()
+                    .any(|p| p.kinds.iter().any(|k| k == "script"))
+            {
+                verify_pending_events(
+                    self.section(key)?,
+                    native.section(key)?,
+                    self.section("events")?,
+                    native.section("events")?,
+                    self.section("now")?,
+                )?;
+                continue;
+            }
+            if self.raw[a..b] == native.raw[c..d] {
+                continue;
+            }
+            if verified_cassettes && matches!(key.as_str(), "modules" | "next_module_id") {
+                continue;
+            }
+            if matches!(
+                key.as_str(),
+                "haulers"
+                    | "next_hauler_id"
+                    | "ports"
+                    | "next_port_id"
+                    | "rack_arrivals"
+                    | "components"
+                    | "next_component_id"
+                    | "base_config"
+                    | "config"
+                    | "pool"
+                    | "next_host_id"
+                    | "total_capex"
+                    | "assets"
+                    | "cost_breakdown"
+                    | "cash"
+                    | "log"
+                    | "gateways"
+                    | "next_gateway_id"
+                    | "patch_panels"
+                    | "next_patch_panel_id"
+                    | "cable_managers"
+                    | "next_cable_manager_id"
+                    | "sale_history"
+                    | "total_asset_disposal"
+                    | "device_assets"
+                    | "next_delivery_id"
+                    | "events"
+                    | "channels"
+                    | "next_channel_id"
+                    | "next_channel_message_id"
+                    | "shown_concept_cards"
+                    | "shown_hardware_skus"
+                    | "switches"
+                    | "next_switch_id"
+                    | "security_appliances"
+                    | "next_appliance_id"
+                    | "pending_narrative_actions"
+                    | "event_flags"
+            ) {
+                continue;
+            }
+            ensure!(
+                self.section(key)? == native.section(key)?,
+                "Uptime changed {key} outside the hardware purchase. Placement stopped."
+            );
+        }
+        Ok(())
+    }
     pub fn section(&self, key: &str) -> Result<Value> {
         let &(begin, end) = self
             .spans

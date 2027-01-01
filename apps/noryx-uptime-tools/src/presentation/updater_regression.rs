@@ -26,12 +26,17 @@ fn direct_update_navigation_preserves_caption_space_and_opens_the_update_page(
         this.page = Page::ModManager;
         this.updater.available = Some(release());
     });
-    for width in [900., 1050., 1120., 1280., 1440., 1920.] {
+    for width in [
+        900., 1050., 1120., 1280., 1440., 1552., 1600., 1660., 1728., 1800., 1920.,
+    ] {
         cx.simulate_resize(size(px(width), px(900.)));
         cx.draw(point(px(0.), px(0.)), size(px(width), px(900.)), |_, _| {
             view.clone().into_any_element()
         });
         let update = cx.debug_bounds("menu-updates").expect("Updates tab");
+        if width >= 1600. {
+            assert!(cx.debug_bounds("menu-mods").unwrap().size.width > px(95.));
+        }
         let settings = cx.debug_bounds("menu-settings").expect("Settings tab");
         let caption = cx
             .debug_bounds("tools-window-controls")
@@ -39,7 +44,14 @@ fn direct_update_navigation_preserves_caption_space_and_opens_the_update_page(
         let bar = cx
             .debug_bounds("tools-status-bar")
             .expect("Global status bar");
-        assert!(settings.right() <= update.left() && update.right() <= caption.left());
+        let source = cx.debug_bounds("source-update").unwrap();
+        assert!(
+            source.right() <= settings.left()
+                && settings.right() <= caption.left()
+                && update.top() >= bar.top()
+                && update.bottom() <= bar.bottom()
+                && update.right() <= px(width)
+        );
         assert!(
             caption.right() <= px(width),
             "Caption overflow: width={width}, caption={caption:?}"

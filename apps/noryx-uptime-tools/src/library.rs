@@ -9,32 +9,49 @@ pub struct RunGroup {
     pub site: String,
     pub cash: Option<f64>,
     pub count: usize,
+    pub day: Option<u64>,
     pub modified_secs: u64,
     pub customer_count: Option<u64>,
+}
+
+impl RunGroup {
+    pub fn display_name(&self) -> &str {
+        if self.id.starts_with("beta:") {
+            self.name
+                .strip_prefix("[BETA]")
+                .unwrap_or(&self.name)
+                .trim_start()
+        } else {
+            &self.name
+        }
+    }
 }
 
 pub fn groups(saves: &[SaveEntry]) -> Vec<RunGroup> {
     let mut groups: Vec<RunGroup> = Vec::new();
     let mut index = BTreeMap::new();
     for entry in saves.iter().take(4096) {
-        if let Some(position) = index.get(&entry.thread_id).copied() {
+        let key = entry.run_key();
+        if let Some(position) = index.get(&key).copied() {
             let group: &mut RunGroup = &mut groups[position];
             group.count += 1;
             if entry.modified_secs > group.modified_secs {
                 group.modified_secs = entry.modified_secs;
+                group.day = entry.day;
                 group.customer_count = entry.customer_count;
                 group.cash = entry.cash;
                 group.site = entry.site.clone();
             }
         } else {
-            index.insert(entry.thread_id.clone(), groups.len());
+            index.insert(key.clone(), groups.len());
             groups.push(RunGroup {
-                id: entry.thread_id.clone(),
+                id: key,
                 name: entry.thread_name.clone(),
                 scenario: entry.scenario.clone(),
                 site: entry.site.clone(),
                 cash: entry.cash,
                 count: 1,
+                day: entry.day,
                 modified_secs: entry.modified_secs,
                 customer_count: entry.customer_count,
             });
@@ -79,8 +96,15 @@ pub fn modded_marker(save: &crate::save::Save) -> Option<bool> {
         .as_bool()
 }
 
-pub fn saved_details(path: &std::path::Path) -> (Option<bool>, Option<u64>) {
-    match crate::save::read(path) {
+pub fn saved_details(path: &std::path::Path) -> (Option<bool>, Option<u64>, String) {
+    use crate::save;
+    let Ok(bytes) = save::bounded_read(path, save::MAX_SAVE) else {
+        return (None, None, "Unreadable".into());
+    };
+    let format = save::format_version(&bytes)
+        .map_or_else(|| "Unknown format".into(), |v| format!("CSIM {v}"));
+    let legacy = save::legacy_header(&bytes);
+    match save::decode(bytes) {
         Ok(saved) => {
             let count = saved
                 .section("customers")
@@ -92,9 +116,10 @@ pub fn saved_details(path: &std::path::Path) -> (Option<bool>, Option<u64>) {
                         .or_else(|| value.as_map().map(Vec::len))
                 })
                 .map(|count| count as u64);
-            (modded_marker(&saved), count)
+            (modded_marker(&saved), count, format)
         }
-        Err(_) => (None, None),
+        Err(_) if legacy => (None, None, format!("{format} · Legacy")),
+        Err(_) => (None, None, format!("{format} · Read only")),
     }
 }
 
@@ -125,7 +150,7 @@ mod tests {
             scenario: "Sandbox".into(),
             site: "Garage".into(),
             cash: Some(seconds as f64),
-            day: Some(1),
+            day: Some(seconds),
             modded: Some(false),
             customer_count: customers,
         };
@@ -134,12 +159,20 @@ mod tests {
         assert_eq!(groups[0].modified_secs, 20);
         assert_eq!(groups[0].customer_count, Some(0));
         assert_eq!(groups[0].cash, Some(20.));
+        assert_eq!(groups[0].day, Some(20));
+        let mut group = groups.into_iter().next().unwrap();
+        group.name = "[BETA] Campus".into();
+        assert_eq!(group.display_name(), "[BETA] Campus");
+        group.id = "beta:run".into();
+        assert_eq!(group.display_name(), "Campus");
+        assert_eq!(group.name, "[BETA] Campus");
     }
     #[test]
     fn live_search_matches_all_terms_in_names_maps_and_scenarios_without_reordering() {
         let make = |name: &str, site: &str, scenario: &str| RunGroup {
             modified_secs: 0,
             customer_count: None,
+            day: None,
             id: name.into(),
             name: name.into(),
             site: site.into(),

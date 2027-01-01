@@ -3,6 +3,12 @@ use super::*;
 use crate::save::analysis::{Area, Record};
 mod business;
 mod parts;
+#[derive(Default)]
+pub(super) struct PartsIndex {
+    assigned: BTreeMap<String, Vec<usize>>,
+    unassigned: Vec<usize>,
+    linked: BTreeSet<String>,
+}
 pub(super) use business::Location;
 use noryx_ui::catalog::{
     data_table::{DataTable, RowAction},
@@ -10,6 +16,116 @@ use noryx_ui::catalog::{
 };
 pub(super) use parts::is_device;
 
+#[derive(Default)]
+pub(super) struct DevicePreview {
+    key: Option<(String, String, String)>,
+    image: Option<std::sync::Arc<RenderImage>>,
+    revision: u64,
+    shared: bool,
+}
+impl DevicePreview {
+    #[cfg(all(windows, feature = "dev-build"))]
+    pub(super) fn ready_for_audit(&self) -> bool {
+        self.image.is_some()
+    }
+    pub(super) fn clear(&mut self, cx: &mut Context<Manager>) {
+        self.key = None;
+        self.revision = self.revision.wrapping_add(1);
+        if let Some(image) = self.image.take() {
+            if !self.shared {
+                cx.drop_image(image, None);
+            }
+            self.shared = false;
+        }
+    }
+}
+impl Manager {
+    pub(super) fn inventory_preview(&mut self, cx: &mut Context<Self>) {
+        use crate::explorer::studio::Mesh;
+        if self.planner.editor_loading {
+            return;
+        }
+        let editor_ui::Section::Beta(area @ (Area::Network | Area::Hardware)) = self.editor.section
+        else {
+            return;
+        };
+        let index = usize::from(area == Area::Network);
+        let state = &self.editor.beta;
+        let record = state.tables[index]
+            .read(cx)
+            .selected_source(cx)
+            .and_then(|row| state.table_records[index].get(row))
+            .and_then(|id| state.analysis.records.iter().find(|r| &r.id == id));
+        let resolve = |r: &Record| {
+            let name = record_value(r, "Model name")?;
+            let saved = |field| {
+                record_value(r, field).filter(|s| !matches!(s.as_str(), "" | "Not set" | "—"))
+            };
+            let source = saved("Model pack");
+            let id = saved("Model model");
+            let mut candidates = self
+                .explorer
+                .catalog
+                .packages
+                .iter()
+                .filter(|p| source.as_ref().is_none_or(|s| s == &p.pack.manifest.id))
+                .flat_map(|p| p.models.iter().map(move |m| (p, m)))
+                .filter(|(_, m)| {
+                    let model_id = id
+                        .as_deref()
+                        .filter(|v| *v != "procedural")
+                        .unwrap_or(&name);
+                    model_id == m.id
+                        || model_id == format!("{}:{}", source.as_deref().unwrap_or_default(), m.id)
+                        || (model_id == name && m.name == name)
+                });
+            let (pack, model) = candidates.next()?;
+            if candidates.next().is_some() {
+                return None;
+            }
+            Some((
+                (
+                    pack.pack.manifest.id.clone(),
+                    pack.pack.manifest.version.clone(),
+                    model.id.clone(),
+                ),
+                model.clone(),
+                self.cached_face(pack, model),
+            ))
+        };
+        let request = record.and_then(resolve);
+        let preview = &mut self.editor.beta.preview;
+        if preview.key.as_ref() == request.as_ref().map(|(key, _, _)| key) {
+            return;
+        }
+        preview.clear(cx);
+        let Some((key, model, cached)) = request else {
+            return;
+        };
+        preview.key = Some(key);
+        if cached.is_some() {
+            preview.shared = true;
+            preview.image = cached;
+            return;
+        }
+        let revision = preview.revision;
+        let game = self.discovery.game.clone();
+        let task = cx.background_spawn(async move {
+            let mesh = Mesh::hardware(&model, game.as_deref(), true, 0).ok()?;
+            explorer::property_face(&mesh, &model)
+        });
+        cx.spawn(async move |weak, cx| {
+            let image = task.await;
+            let _ = weak.update(cx, |v, cx| {
+                if v.editor.beta.preview.revision == revision {
+                    v.editor.beta.preview.image = image;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
 const CUSTOMER_WORKLOADS: usize = 4;
 const SERVER_WORKLOADS: usize = 5;
 const TYPES: &[&str] = &[
@@ -51,22 +167,19 @@ pub(super) fn tables(window: &mut Window, cx: &mut Context<Manager>) -> [Entity<
             ),
             ("status", "Status", Text),
         ];
-        let widths = match index {
+        let mut widths = match index {
             0 => {
                 columns.extend([
                     ("model", "Model", Text),
                     ("place", "Rack / U", Text),
                     ("condition", "Lowest %", Number),
                 ]);
-                vec![195., 122., 145., 190., 138., 142.]
+                vec![178., 108., 118., 150., 116., 122.]
             }
             1 => {
-                columns.extend([
-                    ("from", "Device / From", Text),
-                    ("to", "To / Policy", Text),
-                    ("speed", "WAN Gb/s", Number),
-                ]);
-                vec![166., 140., 145., 180., 180., 155.]
+                columns.pop();
+                columns.extend([("speed", "Capacity", Number), ("policy", "Policy", Text)]);
+                vec![160., 152., 142., 142.]
             }
             CUSTOMER_WORKLOADS | SERVER_WORKLOADS => {
                 columns = vec![
@@ -108,6 +221,11 @@ pub(super) fn tables(window: &mut Window, cx: &mut Context<Manager>) -> [Entity<
                 vec![176., 135., 125., 156., 142., 142., 158.]
             }
         };
+        let numbered = index < 4;
+        if numbered {
+            columns.insert(0, ("ordinal", "#", Number));
+            widths.insert(0, 56.);
+        }
         let model = model::Model::new(
             columns
                 .into_iter()
@@ -121,10 +239,11 @@ pub(super) fn tables(window: &mut Window, cx: &mut Context<Manager>) -> [Entity<
         )
         .expect("Static inventory schema");
         let table = cx.new(|cx| {
-            DataTable::new_with_columns(
+            let table = DataTable::new_with_columns(
                 model,
                 &widths,
                 |col, value| match (col.id.as_str(), value) {
+                    ("speed", model::Value::Number(v)) => format!("{v} Gb/s"),
                     ("in" | "out", model::Value::Number(v)) => {
                         display_fact("Ingress (Gb/s)", &v.to_string()).1
                     }
@@ -142,10 +261,48 @@ pub(super) fn tables(window: &mut Window, cx: &mut Context<Manager>) -> [Entity<
                     _ => &[],
                 },
                 cx,
-            )
-            .row_actions(cx)
-            .fill_column(if index >= CUSTOMER_WORKLOADS { 2 } else { 0 }, cx)
+            );
+            let table = if index <= 1 {
+                table
+            } else {
+                table.row_actions(cx)
+            };
+            table
+                .row_icon(
+                    if numbered { 2 } else { 1 },
+                    |kind| {
+                        use noryx_ui::icons::IconName;
+                        match kind.display().to_ascii_lowercase().as_str() {
+                            "switch" | "network" | "gateway" | "cable" => IconName::Network,
+                            "server" | "host" | "rack" => IconName::Server,
+                            "customer" => IconName::Users,
+                            "database" => IconName::Database,
+                            "appliance" => IconName::Shield01,
+                            _ => IconName::Cube,
+                        }
+                    },
+                    cx,
+                )
+                .fill_column(if numbered { 1 } else { 2 }, cx)
         });
+        let mut previous = None;
+        cx.observe(&table, move |v, table, cx| {
+            let table = table.read(cx);
+            let next = (
+                table.selected_source(cx),
+                table.visible_rows(cx),
+                table.wide_rows(),
+            );
+            if previous == Some(next) {
+                return;
+            }
+            previous = Some(next);
+            if index <= 1 {
+                v.inventory_preview(cx);
+            }
+            cx.notify();
+        })
+        .detach();
         cx.subscribe_in(
             &table,
             window,
@@ -301,11 +458,17 @@ fn row(record: &Record, index: usize) -> Vec<model::Value> {
             Text(format!("{} / {}", val("Rack ID"), val("Rack position (U)"))),
             num("Lowest condition"),
         ]),
-        1 => cells.extend([
-            Text(record_value(record, "From").unwrap_or_else(|| val("Model name"))),
-            Text(record_value(record, "To").unwrap_or_else(|| val("wan policy"))),
-            num("WAN capacity"),
-        ]),
+        1 => {
+            cells.truncate(2);
+            cells.extend([
+                num("WAN capacity"),
+                Text(
+                    record_value(record, "wan policy")
+                        .or_else(|| record_value(record, "link mode"))
+                        .unwrap_or_else(|| "—".into()),
+                ),
+            ]);
+        }
         _ => cells.extend([
             Text(
                 record
@@ -359,6 +522,7 @@ impl beta_ui::State {
     }
     pub(super) fn populate_tables(&mut self, cx: &mut Context<Manager>) {
         self.clear_detail();
+        self.part_index = PartsIndex::build(&self.analysis.records);
         self.workload_sources = [None; 2];
         self.table_query.clear();
         for (index, area) in [
@@ -386,8 +550,22 @@ impl beta_ui::State {
             self.table_records[index] = records.iter().map(|record| record.id.clone()).collect();
             self.tables[index]
                 .update(cx, |table, cx| {
-                    table.replace_rows(records.into_iter().map(|r| row(r, index)).collect(), cx)?;
+                    table.replace_rows(
+                        records
+                            .into_iter()
+                            .enumerate()
+                            .map(|(n, r)| {
+                                let mut cells = row(r, index);
+                                cells.insert(0, model::Value::Number((n + 1) as f64));
+                                cells
+                            })
+                            .collect(),
+                        cx,
+                    )?;
                     table.reset_view(cx);
+                    if index <= 1 {
+                        table.select_row(0, cx);
+                    }
                     Ok::<_, anyhow::Error>(())
                 })
                 .expect("Decoded bounded inventory table");
@@ -405,23 +583,427 @@ impl Manager {
             table.update(cx, |table, cx| table.search(&query, cx));
         }
     }
+    // A percentage width alone leaves GPUI using the original raster height.
+    pub(super) fn property_thumbnail(
+        image: std::sync::Arc<RenderImage>,
+        width: f32,
+    ) -> impl IntoElement + use<> {
+        let size = image.size(0);
+        let height = (width * size.height.0 as f32 / size.width.0.max(1) as f32)
+            .ceil()
+            .clamp(1., 162.);
+        div()
+            .debug_selector(|| "property-face".into())
+            .w_full()
+            .h(px(height))
+            .flex_none()
+            .child(img(image).size_full().object_fit(ObjectFit::Contain))
+    }
+
+    pub(super) fn hardware_width(&self) -> f32 {
+        let max_width = (self.viewport_width - self.nav_width() - 504.).clamp(260., 680.);
+        self.editor
+            .inspector_width
+            .unwrap_or_else(|| self.inspector_width())
+            .clamp(260., max_width)
+    }
+
+    fn table_strip(&self, index: usize, cx: &Context<Self>) -> Div {
+        use noryx_ui::icons::IconName;
+        let ui = self.ui;
+        let table = self.editor.beta.tables[index].read(cx);
+        let title = match index {
+            0 => "Devices",
+            1 => "Network",
+            2 => "Customers",
+            _ => "Workloads",
+        };
+        let visible = table.visible_rows(cx);
+        let total = self.editor.beta.table_records[index].len();
+        let count = if visible == total {
+            format!("{total} records")
+        } else {
+            format!("{visible} of {total}")
+        };
+        div()
+            .debug_selector(|| "inventory-toolbar".into())
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_none()
+            .min_h(px(32.))
+            .when(self.viewport_width >= 1450., |v| {
+                v.child(ui.label(title, TEXT, 15.).font_weight(FontWeight::SEMIBOLD))
+            })
+            .child(ui.badge(count, false))
+            .child(div().flex_1())
+            .child(table.type_picker(cx))
+            .child(
+                div()
+                    .w(px(270.))
+                    .min_w(px(110.))
+                    .child(self.editor.beta.query.clone()),
+            )
+            .child(noryx_ui::tooltip::text(
+                "density-tip",
+                "Toggle row spacing",
+                ui.glyph_action("toggle-density", IconName::GridTable, true)
+                    .debug_selector(|| "table-density".into())
+                    .when(table.wide_rows(), |v| v.bg(ui.rgb(HOVER)))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.editor.beta.tables[index].update(cx, |table, cx| table.toggle_density(cx))
+                    })),
+            ))
+            .child(noryx_ui::tooltip::text(
+                "clear-table-tip",
+                "Clear sorting, filters and search",
+                ui.glyph_action("table-reset", IconName::ArrowReloadHorizontal, true)
+                    .debug_selector(|| "table-reset".into())
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.editor.beta.tables[index].update(cx, |table, cx| table.reset_view(cx));
+                        v.editor
+                            .beta
+                            .query
+                            .update(cx, |field, cx| field.set_value("", cx));
+                        v.sync_inventory_query(cx);
+                        cx.notify();
+                    })),
+            ))
+    }
+
+    fn network_settings(&self, linked: &BTreeSet<String>, cx: &Context<Self>) -> Vec<Div> {
+        self.editor
+            .beta
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| {
+                field.definition.area == Area::Network
+                    && !linked.contains(field.definition.id.as_str())
+            })
+            .map(|(idx, _)| self.beta_field_content(idx, cx).w_full().mb_2())
+            .collect()
+    }
     pub(super) fn inventory_table(&self, area: Area, cx: &Context<Self>) -> Div {
         let ui = self.ui;
         let index = table_index(area).expect("Inventory route");
-        let linked: BTreeSet<_> = self
-            .editor
-            .beta
-            .analysis
-            .records
-            .iter()
-            .flat_map(|record| record.fields.iter().map(String::as_str))
-            .collect();
-        div().flex_1().min_h_0().flex().flex_col().gap_2()
-            .children(self.editor.beta.fields.iter().enumerate().filter(|(_,field)|field.definition.area==area && !linked.contains(field.definition.id.as_str())).map(|(index,_)|self.beta_field(index,cx).mb_0()))
-            .child(ui.island().p_2().child(self.editor.beta.query.clone()))
-            .child(ui.island().p_4().flex_1().min_h_0().child(self.editor.beta.tables[index].clone()))
-            .when(area == Area::Hardware, |body| body.child(self.unassigned_parts(cx)))
-            .child(ui.meta(match area{Area::Workloads=>"Request rows show demand without a matching unit. A dash means the snapshot provides no confirmed value.",Area::Customers=>"Traffic filters use Gb/s. Double-click a customer to inspect saved services and contracts.", Area::Network=>"WAN capacity sums subscribed lines. It does not measure throughput. Port numbers use saved indices.",_=>"Lowest % shows the lowest reported condition of linked parts. A dash means unavailable."}))
+        let linked = &self.editor.beta.part_index.linked;
+        let selected = self.editor.beta.tables[index]
+            .read(cx)
+            .selected_source(cx)
+            .and_then(|row| self.editor.beta.table_records[index].get(row))
+            .and_then(|id| {
+                self.editor
+                    .beta
+                    .analysis
+                    .records
+                    .iter()
+                    .enumerate()
+                    .find(|(_, r)| &r.id == id)
+            });
+        let hardware = area == Area::Hardware;
+        let mut grid = ui.island().flex_1().min_h_0().min_w_0().p_3().flex().flex_col().gap_3()
+.when(area!=Area::Network,|v| v.children(self.editor.beta.fields.iter().enumerate().filter(|(_,field)|field.definition.area==area && !linked.contains(field.definition.id.as_str())).map(|(index,_)|self.beta_field(index,cx).mb_0())))
+            .child(self.table_strip(index,cx))
+            .child(div().flex_1().min_h_0().child(self.editor.beta.tables[index].clone()))
+.when(!hardware && area!=Area::Network, |v| v.child(ui.meta(match area{Area::Workloads=>"Request rows show demand without a matching unit. A dash means the snapshot provides no confirmed value.",Area::Customers=>"Traffic filters use Gb/s. Double-click a customer to inspect saved services and contracts.", Area::Network=>"WAN capacity sums subscribed lines. It does not measure throughput. Port numbers use saved indices.",_=>"Lowest % shows the lowest reported condition of linked parts. A dash means unavailable."})));
+        if !hardware && area != Area::Network {
+            return grid;
+        }
+        grid = grid.debug_selector(move || {
+            if hardware {
+                "hardware-grid".into()
+            } else {
+                "network-grid".into()
+            }
+        });
+        let mut center = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(grid);
+        let mut inspector = ui
+            .island()
+            .flex_none()
+            .w(px(self.hardware_width()))
+            .debug_selector(move || {
+                if hardware {
+                    "hardware-inspector".into()
+                } else {
+                    "network-inspector".into()
+                }
+            })
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                ui.label("Properties", TEXT, FONT_TITLE)
+                    .mb_1()
+                    .font_weight(FontWeight::SEMIBOLD),
+            );
+        if let Some((i, record)) = selected {
+            let button = ui
+                .icon_button(
+                    "inspect-record",
+                    noryx_ui::icons::IconName::File01,
+                    "Saved properties",
+                    false,
+                    !self.is_busy(),
+                )
+                .debug_selector(|| "inspect-record".into())
+                .on_click(cx.listener(move |this, _, window, cx| this.open_record(i, window, cx)));
+            let collapsed = |title: &'static str| self.editor.beta.expanded.contains(title);
+            let heading = |title: &'static str| {
+                let hidden = collapsed(title);
+                use noryx_ui::icons::{Icon, IconName};
+                div()
+                    .id(title)
+                    .w_full()
+                    .h(px(32.))
+                    .when(title != "Identification", |row| row.mt_2())
+                    .mb_1()
+                    .rounded(px(4.))
+                    .flex()
+                    .gap_1()
+                    .items_center()
+                    .cursor_pointer()
+                    .hover(move |v| v.bg(ui.rgb(HOVER)))
+                    .child(
+                        Icon::new(if hidden {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size(14.),
+                    )
+                    .child(ui.label(title, TEXT, 14.).font_weight(FontWeight::SEMIBOLD))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        let set = &mut v.editor.beta.expanded;
+                        if !set.remove(title) {
+                            set.insert(title.to_owned());
+                        }
+                        cx.notify();
+                    }))
+            };
+            let mut facts = div()
+                .id(("inspector-fields", i))
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll();
+            let fields = &self.editor.beta.fields;
+            let editable = |idx| self.beta_field_content(idx, cx).w_full().mb_2();
+            let local = |id: &String| record.fields.contains(id);
+
+            facts = facts.child(heading("Identification"));
+            if !collapsed("Identification") {
+                for (idx, _) in fields
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| local(&f.definition.id) && f.definition.label == "Name")
+                {
+                    facts = facts.child(editable(idx));
+                }
+            }
+            let fact = |key: &str, value: &str| {
+                let (key, value) = match key {
+                    "Model power w" => ("Rated power".to_owned(), format!("{value} W")),
+                    "Model name" => ("Model".to_owned(), value.to_owned()),
+                    "wan policy" => ("WAN policy".to_owned(), value.to_owned()),
+                    _ => display_fact(key, value),
+                };
+                div()
+                    .mb_2()
+                    .flex()
+                    .w_full()
+                    .min_h(px(24.))
+                    .gap_2()
+                    .child(
+                        ui.label(key, MUTED, 13.)
+                            .w(px((self.hardware_width() * 0.32).min(136.)))
+                            .flex_none()
+                            .whitespace_normal(),
+                    )
+                    .child(
+                        ui.label(value, TEXT, 13.)
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal(),
+                    )
+            };
+            let identity = |key: &str| {
+                matches!(
+                    key,
+                    "Model name"
+                        | "Model"
+                        | "Type"
+                        | "Rack ID"
+                        | "Rack position (U)"
+                        | "Availability zone ID"
+                        | "ID"
+                        | "Rated power (W)"
+                        | "Model power w"
+                )
+            };
+            if !collapsed("Identification") {
+                for (key, value) in record.facts.iter().filter(|(k, _)| identity(k)) {
+                    facts = facts.child(fact(key, value));
+                }
+            }
+            if !hardware {
+                facts = facts.child(heading("Network policy"));
+                if !collapsed("Network policy") {
+                    facts = facts.children(self.network_settings(linked, cx));
+                    for (idx, _) in fields
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, f)| local(&f.definition.id) && f.definition.label != "Name")
+                    {
+                        facts = facts.child(editable(idx));
+                    }
+                    for key in ["wan policy", "From", "To", "link mode"] {
+                        if let Some(value) = record_value(record, key) {
+                            facts = facts.child(fact(key, &value));
+                        }
+                    }
+                    if let Some(capacity) = record.numbers.get("WAN capacity") {
+                        facts = facts.child(fact("WAN capacity", &format!("{capacity} Gb/s")));
+                    }
+                }
+            }
+            facts = facts.child(heading("Saved details"));
+            if !collapsed("Saved details") {
+                facts = facts.children(
+                    record
+                        .facts
+                        .iter()
+                        .filter(|(k, _)| {
+                            !identity(k)
+                                && (hardware
+                                    || !matches!(
+                                        k.as_str(),
+                                        "wan policy" | "From" | "To" | "link mode"
+                                    ))
+                                && !fields.iter().any(|f| {
+                                    local(&f.definition.id) && f.definition.label == *k && !hardware
+                                })
+                        })
+                        .map(|(k, v)| fact(k, v)),
+                );
+            }
+
+            inspector = inspector
+                .child(
+                    ui.label(record.title.clone(), TEXT, 15.)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate(),
+                )
+                .when_some(self.editor.beta.preview.image.clone(), |panel, image| {
+                    panel.child(Self::property_thumbnail(image, self.hardware_width() - 32.))
+                })
+                .child(self.scroller(scrollbars::Area::RecordProperties, facts, cx))
+                .child(button);
+        } else {
+            inspector = inspector.child(div().debug_selector(|| "inspector-empty".into()).child(
+                ui.meta("Select a device to see its saved properties and installed parts."),
+            ));
+            if !hardware {
+                inspector = inspector.children(self.network_settings(linked, cx));
+            }
+        }
+        if hardware {
+            let extra = self.unassigned_parts(cx);
+            if selected.is_some() || extra.is_some() {
+                let body = div()
+                    .id("part-scroll")
+                    .overflow_y_scroll()
+                    .when_some(selected, |v, (i, _)| v.child(self.device_parts(i, cx)))
+                    .children(extra);
+                center = center.child(
+                    ui.island()
+                        .flex()
+                        .flex_col()
+                        .p_3()
+                        .h(relative(0.38))
+                        .min_h_0()
+                        .debug_selector(|| "parts-island".into())
+                        .child(self.scroller(scrollbars::Area::RecordFields, body, cx)),
+                );
+            }
+        }
+        let owner = cx.weak_entity();
+        let splitter = div()
+            .id("resize-hardware")
+            .w(px(8.))
+            .h_full()
+            .flex_none()
+            .debug_selector(|| "hardware-splitter".into())
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        let drag = owner.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                            if phase != DispatchPhase::Capture
+                                || event.pressed_button != Some(MouseButton::Left)
+                            {
+                                return;
+                            }
+                            if let Some((x, width)) = drag
+                                .read_with(cx, |v, _| v.editor.inspector_drag)
+                                .ok()
+                                .flatten()
+                            {
+                                drop(drag.update(cx, |v, cx| {
+                                    v.editor.inspector_width =
+                                        Some(width + f32::from(x - event.position.x));
+                                    cx.notify();
+                                }));
+                                cx.stop_propagation();
+                            }
+                        });
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture && event.button == MouseButton::Left
+                            {
+                                drop(owner.update(cx, |v, cx| {
+                                    if let Some((x, width)) = v.editor.inspector_drag.take() {
+                                        v.editor.inspector_width =
+                                            Some(width + f32::from(x - event.position.x));
+                                        cx.notify();
+                                    }
+                                }));
+                            }
+                        });
+                    },
+                )
+                .size_full(),
+            )
+            .cursor(CursorStyle::ResizeLeftRight)
+            .hover(|style| style.bg(ui.rgb(ACCENT_TEXT).opacity(0.25)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                    if e.click_count == 2 {
+                        v.editor.inspector_width = None;
+                        v.editor.inspector_drag = None;
+                    } else {
+                        v.editor.inspector_drag = Some((e.position.x, v.hardware_width()));
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(center)
+            .child(splitter)
+            .child(inspector)
     }
 }
 
@@ -475,7 +1057,7 @@ mod workload_tests {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod regression {
     use crate::save::analysis::Area;
     use crate::{
@@ -494,12 +1076,15 @@ mod regression {
         let target = slot.clone();
         let (root, cx) = cx.add_window_view(|window, cx| {
             let manager = cx.new(|cx| {
-                Manager::with_preferences(
+                let mut manager = Manager::with_preferences(
                     window,
                     cx,
                     WindowAppearance::Dark,
                     theme::Preferences::default(),
-                )
+                );
+                manager.applied_caption =
+                    Some(manager.preferences.appearance.dark(window.appearance()));
+                manager
             });
             *target.borrow_mut() = Some(manager.clone());
             noryx_ui::catalog::Root::new(manager, window, cx)
@@ -518,9 +1103,9 @@ mod regression {
             executor.run_until_parked();
         }
         let action = cx
-            .debug_bounds("table-row-action-0")
-            .expect("Actual shared table action");
-        assert_eq!(action.size.height, px(24.));
+            .debug_bounds("inspect-record")
+            .expect("Properties action for the first selected row");
+        assert_eq!(action.size.height, px(32.));
         assert!(manager.read_with(cx, |this, _| {
             !this.editor.beta.table_records[0]
                 .iter()

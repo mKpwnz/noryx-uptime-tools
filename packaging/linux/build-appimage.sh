@@ -68,6 +68,13 @@ install -m 755 packaging/linux/AppRun "$appdir/AppRun"
 cp crates/noryx-ui/assets/noryx-icon.svg "$appdir/noryx-uptime-tools.svg"
 bundle
 notices
+# Record the highest imported glibc symbol across the actual AppImage inputs.
+glibc_requirement="$(
+    find "$appdir/usr/bin" "$appdir/usr/lib" -type f \( -name 'noryx-uptime-tools' -o -name '*.so*' \) \
+        -exec readelf -W --version-info {} + |
+        grep -oE 'Name: GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -n 1
+)"
+printf 'AppImage highest glibc requirement: %s\n' "${glibc_requirement#Name: }"
 ARCH=x86_64 "$cache/appimagetool-x86_64.AppImage" --appimage-extract-and-run --runtime-file "$cache/runtime-x86_64" "$appdir" "$output"
 chmod 755 "$output"
 printf '%s\n' "$appdir" > target/linux/appimage-appdir.txt

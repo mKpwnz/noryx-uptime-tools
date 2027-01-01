@@ -104,17 +104,19 @@ impl Manager {
             "snapshot-editor-sidebar",
             &self.scrolls[scrollbars::Area::SettingsNav as usize],
         )
-        .header(self.editor_sidebar_header())
-        .toolbar(
-            ui.button(
-                "choose-another-snapshot",
-                "‹  Choose another snapshot",
-                false,
-                !self.is_busy(),
-            )
-            .w_full()
-            .debug_selector(|| "choose-another-snapshot".into())
-            .on_click(cx.listener(|this, _, _, cx| this.choose_another_snapshot(cx))),
+        .width(self.nav_width())
+        .header(
+            self.editor_sidebar_header().child(noryx_ui::tooltip::text(
+                "choose-another-tip",
+                "Back to snapshots",
+                ui.glyph_action(
+                    "choose-another-snapshot",
+                    IconName::ArrowLeft01,
+                    !self.is_busy(),
+                )
+                .debug_selector(|| "choose-another-snapshot".into())
+                .on_click(cx.listener(|this, _, _, cx| this.choose_another_snapshot(cx))),
+            )),
         )
         .group(
             SidebarGroup::new("editor-snapshot", "Snapshot")
@@ -167,7 +169,7 @@ impl Manager {
             )),
         );
         div()
-            .w(px(layout::SIDEBAR_WIDTH))
+            .w(px(self.nav_width()))
             .h_full()
             .min_h_0()
             .flex_none()
@@ -227,16 +229,8 @@ impl Manager {
             }
             _ => None,
         };
-        let beta = matches!(section, Section::Beta(_) | Section::Service(_));
         if let Some(count) = count {
-            item = item.badge(self.ui.badge(count.to_string(), false));
-        }
-        if beta {
-            item = item.badge(
-                self.ui
-                    .badge("BETA", false)
-                    .variant(noryx_ui::BadgeVariant::Primary),
-            );
+            item = item.badge(self.ui.label(count.to_string(), MUTED, 12.));
         }
         item
     }
@@ -260,6 +254,7 @@ impl Manager {
         }
         self.editor.beta.clear_detail();
         self.editor.section = section;
+        self.inventory_preview(cx);
         self.select.dismiss = true;
         self.editor
             .beta
@@ -275,35 +270,19 @@ impl Manager {
             .saves
             .iter()
             .find(|entry| Some(&entry.path) == self.selected_save.as_ref());
-        self.ui
-            .island()
-            .p_4()
-            .child(
-                self.ui
-                    .label(self.editor.original_title.clone(), TEXT, FONT_BODY)
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(
-                self.ui
-                    .meta(
-                        entry
-                            .map(|entry| {
-                                format!(
-                                    "{} · {} · Day {}",
-                                    entry.thread_name,
-                                    entry.site,
-                                    entry.day.unwrap_or(1)
-                                )
-                            })
-                            .unwrap_or_else(|| "SELECTED SNAPSHOT".into()),
+        self.ui.workspace_title(
+            IconName::Database,
+            self.editor.original_title.clone(),
+            entry
+                .map(|e| {
+                    format!(
+                        "{} · {}",
+                        e.site,
+                        self.save_date_label(Some(e.modified_secs))
                     )
-                    .mt_2(),
-            )
-            .child(
-                self.ui
-                    .meta(self.save_date_label(entry.map(|entry| entry.modified_secs)))
-                    .mt_2(),
-            )
+                })
+                .unwrap_or_else(|| "Selected snapshot".to_string()),
+        )
     }
 }
 

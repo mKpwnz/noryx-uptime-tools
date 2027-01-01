@@ -1,22 +1,25 @@
-# 🛠️ NORYX | Uptime Tools v0.1.12
+# NORYX | Uptime Tools 0.2.0
+**Full redesign & all-new Rack Studio** · Since 0.1.12
 
-### 🎮 Pick a scenario, then choose your mods
-- Start a Vanilla, local or Workshop scenario in **New run**. Required mods are included. Extras start off.
-- Add standalone script mods like **Auto LACP**. Have two versions installed? Choose **Use copy** to pick one. Check the source and version before choosing **Allow Lua for this run**.
-- Tools verifies that Uptime can reopen the new save. Your other saves and global mod selection stay unchanged.
-- **Refresh mod list** updates the editor, New run and Mod Explorer together.
+## 🎨 A new workspace
+- **Home** remembers pins and recent work. **Ctrl+K** opens search. **Source update** refreshes saves, mods and sandbox options.
+- **Savegame editor** has new sidebars, filterable tables and a Properties panel. Browse Stable and Beta saves and inspect parts or network settings.
+- **New run** combines Scenarios and Sandbox. **Mod Explorer** shows specs, ports and dependencies beside the 3D model.
+- Move the app folder in **Settings**.
 
-### 💾 Savegame editor and sandbox
-- Open Uptime 0.2.1 and 0.2.2 saves. Tools can recognize compatible newer saves and explain locked settings in **Snapshot diagnostics**.
-- Local and Workshop copies can coexist. Tools checks which version and files your save needs.
-- Fixed custom sandbox creation with the updated power cables. Keep a backup and test edited copies in Uptime.
+## 🗄️ Rack Studio
+Rack designs include only components and their positions. **No cabling is included.** Connect power and network cables yourself in Uptime after placement.
 
-### 🔎 Mod Explorer
-- Browse Vanilla and mod hardware by source and type. Search by name, ports or specs.
-- Rotate supported Vanilla equipment, inspect cable ends and preview Crash Cart kits. Items without a matching model show a sketch or specs.
-- Fixed washed-out colors and missing previews for **MC-B11** and **MC 400Q**.
+- Plan a 4U, 12U, 24U or 42U rack from scratch or a site preset. Organize projects in folders and compare designs in separate windows.
+- **Live 3D** updates as you drag hardware onto the mounting plan. Red shows conflicts. Switch to **3D Design** to edit from either side.
+- Filter hardware by mod or type. Flip previews, try finishes, rename devices or swap in a model of the same height.
+- Move switches and cable guides as one group. Save it as a **template** for any project. Copies keep spacing and labels while each device stays editable.
+- Share PNG views, projects `.nxp`, racks `.nxr` or templates `.nxt`. Check game and mod requirements on import.
 
-**Windows x64** · **Linux x86-64 AppImage** (glibc 2.43+, game integration unverified)
-⚠️ **Both macOS builds are EXPERIMENTAL** — Apple Silicon and Intel. Requires macOS 14+ and Metal. The apps aren’t notarized. Startup or rendering may fail. Manual updates only.
+## 📍 Place in Save
+Pick a snapshot, choose components and select one or more racks on the map. Review mod changes. Only allow scripts you trust. **Check fit & cost** simulates the whole order. **Buy & create snapshot** saves a modded copy, backup and receipt. Your original stays intact.
 
-📥 [Download v0.1.12 and read the full notes](https://github.com/mKpwnz/noryx-uptime-tools/releases/tag/v0.1.12)
+⚠️ MPO panels and cassettes require **Uptime 0.2.2 or later**. Exclude them on 0.2.1.
+macOS is experimental. Linux game integration is unverified.
+
+[Full notes & downloads](https://github.com/mKpwnz/noryx-uptime-tools/releases) · [Rack Studio guide](https://noryx.mkpwnz.de/tools/rack-studio)

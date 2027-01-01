@@ -28,11 +28,11 @@ Install bundled fonts through `noryx_ui::install_fonts(cx)`, register `Assets` w
 
 ## Verification
 
-The full repository build checks every workspace package and builds both applications. Linux-only in-memory GPUI tests cover layout, hover, event dispatch and crossfade input ownership without opening desktop windows. Native window appearance remains a separate manual check.
+The full repository build checks every workspace package and builds both applications. In-memory GPUI tests cover hover on Windows and Linux. Linux also checks layout, event dispatch and crossfade input ownership without opening desktop windows. Native window appearance remains a separate manual check.
 
 Exo 2 is distributed under SIL OFL 1.1; see `assets/fonts/OFL.txt` and `provenance.json`. Its upstream source is [Google Fonts](https://github.com/google/fonts/tree/main/ofl/exo2). Input behavior retains its Apache-2.0 attribution to GPUI examples. Library code is MIT; included icon/font notices retain their own licenses.
 
-Unselected select options use a transparent resting surface. The selected option uses the same neutral fill as hover and a checkmark. Neutral fill indicates mouse hover or keyboard focus on other options; use `select_option` rather than `selection` in dropdowns. Both applications consume this renderer.
+Enabled controls show at least 80% of the hover tint on the first frame and fade out within 70 ms. Unselected select options use a transparent resting surface. The selected option uses the same neutral fill as hover and a checkmark. Neutral fill indicates mouse hover or keyboard focus on other options; use `select_option` rather than `selection` in dropdowns. Both applications consume this renderer.
 
 Labels are flex columns all the way to the actual text leaf. Optional `text::TextAudit` records bounded in-memory evidence of text bounds, font sizes and soft wraps when explicitly enabled; it performs no recording in a normal app session and has no filesystem or capture access. Native window framing is shared by both consumers.
 

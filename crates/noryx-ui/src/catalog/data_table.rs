@@ -11,12 +11,14 @@ use c::{
 use gpui::{prelude::*, *};
 use std::collections::BTreeSet;
 pub type CellFormatter = fn(&model::Column, &model::Value) -> String;
+type RowIcon = fn(&model::Value) -> crate::icons::IconName;
 pub struct DataTable {
     state: Entity<TableState<Delegate>>,
     _watch: Subscription,
     _events: Subscription,
     fill_column: Option<usize>,
     fill_width: f32,
+    wide_rows: bool,
     distinct_filters: Vec<usize>,
 }
 #[derive(Clone, Debug)]
@@ -32,6 +34,7 @@ struct Delegate {
     columns: Vec<Column>,
     editors: Vec<Entity<FilterEditor>>,
     formatter: CellFormatter,
+    row_icon: Option<(usize, RowIcon)>,
 }
 struct FilterEditor {
     table: WeakEntity<TableState<Delegate>>,
@@ -49,6 +52,72 @@ struct FilterEditor {
     _watch: Subscription,
 }
 impl DataTable {
+    pub fn wide_rows(&self) -> bool {
+        self.wide_rows
+    }
+    pub fn toggle_density(&mut self, cx: &mut Context<Self>) {
+        self.wide_rows = !self.wide_rows;
+        cx.notify();
+    }
+    pub fn visible_rows(&self, cx: &App) -> usize {
+        self.state.read(cx).delegate().model.row_count()
+    }
+    pub fn type_picker(&self, cx: &App) -> impl IntoElement + use<> {
+        use crate::icons::{Icon, IconName};
+        let ui = Theme::get(cx);
+        let delegate = self.state.read(cx).delegate();
+        let col = delegate
+            .model
+            .columns
+            .iter()
+            .position(|c| c.id == "type" || c.id == "service");
+        div().flex_none().when_some(col, |v, i| {
+            let editor = delegate.editors[i].clone();
+            let caption = match &delegate.model.filters[i] {
+                model::Filter::Selected(set) if set.len() == 1 => {
+                    set.first().cloned().unwrap_or_default()
+                }
+                model::Filter::Selected(set) => format!("{} types", set.len()),
+                model::Filter::Any => "All types".to_string(),
+                _ => "Filtered".to_string(),
+            };
+            v.child(
+                Popover::new("table-types")
+                    .trigger_element(
+                        div()
+                            .id("table-types-button")
+                            .debug_selector(|| "table-types".into())
+                            .h(px(32.))
+                            .w(px(136.))
+                            .px_2()
+                            .flex()
+                            .gap_1()
+                            .items_center()
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(ui.rgb(BORDER))
+                            .bg(ui.rgb(SURFACE))
+                            .rounded(px(4.))
+                            .text_color(ui.rgb(MUTED))
+                            .hover(move |h| h.border_color(ui.rgb(ACCENT)))
+                            .child(ui.label(caption, TEXT, 14.).truncate().flex_1())
+                            .child(Icon::new(IconName::ChevronDown).size(14.)),
+                    )
+                    .content(move |_, _, _| editor.clone()),
+            )
+        })
+    }
+
+    /// Resolve the visible selection through the current sort and filters.
+    pub fn selected_source(&self, cx: &App) -> Option<usize> {
+        let state = self.state.read(cx);
+        state
+            .delegate()
+            .model
+            .visible
+            .get(state.selected_row()?)
+            .copied()
+    }
     /// Select a visible row, rejecting stale/out-of-range indices without mutation.
     pub fn select_row(&self, index: usize, cx: &mut App) -> bool {
         if index >= self.state.read(cx).delegate().model.row_count() {
@@ -63,6 +132,15 @@ impl DataTable {
         self.state.update(cx, |table, cx| {
             table.delegate_mut().row_actions = true;
             table.refresh(cx);
+        });
+        self
+    }
+    /// Decorate the leading cell using the type column from the same sorted row.
+    pub fn row_icon(self, column: usize, icon: RowIcon, cx: &mut App) -> Self {
+        self.state.update(cx, |table, _| {
+            if column < table.delegate().model.columns.len() {
+                table.delegate_mut().row_icon = Some((column, icon));
+            }
         });
         self
     }
@@ -122,6 +200,7 @@ impl DataTable {
     }
     pub fn replace_rows(&self, rows: Vec<Vec<model::Value>>, cx: &mut App) -> anyhow::Result<()> {
         self.state.update(cx, |table, cx| {
+            table.clear_selection(cx);
             let delegate = table.delegate_mut();
             delegate.model.replace_rows(rows)?;
             delegate.refresh_choices(&self.distinct_filters, cx);
@@ -131,6 +210,7 @@ impl DataTable {
     }
     pub fn reset_view(&self, cx: &mut App) {
         self.state.update(cx, |table, cx| {
+            table.clear_selection(cx);
             let delegate = table.delegate_mut();
             delegate.model.reset_view();
             for column in &mut delegate.columns {
@@ -150,7 +230,16 @@ impl DataTable {
     }
     pub fn search(&self, query: &str, cx: &mut App) {
         self.state.update(cx, |table, cx| {
+            let selected = table
+                .selected_row()
+                .and_then(|row| table.delegate().row_identity(row));
             table.delegate_mut().model.search(query);
+            if let Some(id) = selected {
+                match table.delegate().index_for_identity(id) {
+                    Some(row) => table.set_selected_row(row, cx),
+                    None => table.clear_selection(cx),
+                }
+            }
             cx.notify();
         });
     }
@@ -183,6 +272,12 @@ impl DataTable {
             .map(|(column, width)| {
                 Column::new(column.id.clone(), column.label.clone())
                     .width(*width)
+                    .paddings(Edges {
+                        left: px(if column.id == "ordinal" { 4. } else { 10. }),
+                        right: px(if column.id == "ordinal" { 4. } else { 10. }),
+                        top: px(4.),
+                        bottom: px(4.),
+                    })
                     .sortable()
             })
             .collect();
@@ -200,12 +295,13 @@ impl DataTable {
                     columns,
                     editors: Vec::new(),
                     formatter,
+                    row_icon: None,
                 },
                 window,
                 cx,
             )
             .col_movable(false)
-            .sortable(true)
+            .sortable(false)
         });
         let editors = specs
             .into_iter()
@@ -219,9 +315,7 @@ impl DataTable {
         let events = cx.subscribe(&state, |_, table, event: &c::table::TableEvent, cx| {
             if let c::table::TableEvent::DoubleClickedRow(visible) = event {
                 let delegate = table.read(cx).delegate();
-                if delegate.row_actions
-                    && let Some(&source_row) = delegate.model.visible.get(*visible)
-                {
+                if let Some(&source_row) = delegate.model.visible.get(*visible) {
                     cx.emit(RowAction { source_row });
                 }
             }
@@ -232,6 +326,7 @@ impl DataTable {
             _events: events,
             fill_column: None,
             fill_width: 0.,
+            wide_rows: false,
             distinct_filters: Vec::new(),
         }
     }
@@ -262,32 +357,85 @@ impl Delegate {
 }
 impl Render for DataTable {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = Theme::get(cx);
+        use c::{Sizable, Size};
         let available = self.state.read(cx).viewport_width() / px(1.);
         self.fit_width(available, cx);
+        let density = if self.wide_rows {
+            Size::Large
+        } else {
+            Size::Small
+        };
+        let rows = self.visible_rows(cx);
+        // Keep the striped area to the header and actual rows, even after filtering.
         div()
             .relative()
             .size_full()
             .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_2()
+            .when(rows > 0, |v| {
+                v.max_h(density.table_row_height() * rows as f32 + px(34.))
+            })
             .child(
-                div()
-                    .min_h_0()
-                    .flex_1()
-                    .child(Table::new(&self.state).bordered(true).stripe(true)),
-            )
-            .child(
-                ui.meta(format!(
-                    "{} rows · Use the column icons to sort or filter",
-                    self.state.read(cx).delegate().model.row_count()
-                ))
-                .flex_shrink_0(),
+                Table::new(&self.state)
+                    .bordered(false)
+                    .stripe(true)
+                    .with_size(density),
             )
     }
 }
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod regression {
+    use super::{DataTable, model};
+    use gpui::{IntoElement, Modifiers, TestAppContext, point, px, size};
+    #[gpui::test]
+    fn sort_and_search_follow_the_selected_record(cx: &mut TestAppContext) {
+        cx.update(crate::catalog::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let model = model::Model::new(
+                vec![model::Column {
+                    id: "name".into(),
+                    label: "Device".into(),
+                    kind: model::Kind::Text,
+                }],
+                ["Alpha", "Beta", "Gamma"]
+                    .map(|v| vec![model::Value::Text(v.into())])
+                    .to_vec(),
+            )
+            .unwrap();
+            DataTable::new(model, window, cx)
+        });
+        let bounds = size(px(620.), px(360.));
+        cx.simulate_resize(bounds);
+        cx.draw(point(px(0.), px(0.)), bounds, |_, _| {
+            view.clone().into_any_element()
+        });
+        view.update(cx, |v, cx| assert!(v.select_row(0, cx)));
+        let sort = cx.debug_bounds("table-sort-0").unwrap();
+        cx.simulate_click(sort.center(), Modifiers::default());
+        assert_eq!(
+            view.read_with(cx, |v, cx| v.state.read(cx).delegate().model.order),
+            Some((0, true))
+        );
+        cx.draw(point(px(0.), px(0.)), bounds, |_, _| {
+            view.clone().into_any_element()
+        });
+        cx.simulate_click(sort.center(), Modifiers::default());
+        view.update(cx, |v, cx| {
+            assert_eq!(v.state.read(cx).selected_row(), Some(2));
+            assert_eq!(v.selected_source(cx), Some(0));
+            v.search("Alpha", cx);
+            assert_eq!(v.selected_source(cx), Some(0));
+            v.search("Gamma", cx);
+            assert_eq!(v.selected_source(cx), None);
+        });
+    }
+}
 impl TableDelegate for Delegate {
+    fn row_identity(&self, index: usize) -> Option<usize> {
+        self.model.visible.get(index).copied()
+    }
+    fn index_for_identity(&self, source: usize) -> Option<usize> {
+        self.model.visible.iter().position(|row| *row == source)
+    }
     fn columns_count(&self, _: &App) -> usize {
         self.columns.len() + usize::from(self.row_actions)
     }
@@ -305,7 +453,7 @@ impl TableDelegate for Delegate {
     ) -> impl IntoElement {
         let ui = Theme::get(cx);
         if index == self.columns.len() {
-            return ui.label("Actions", TEXT, FONT_BODY).into_any_element();
+            return ui.label("Actions", TEXT, 13.).into_any_element();
         }
         let editor = self.editors[index].clone();
         let filtered = self.model.filters[index] != model::Filter::Any;
@@ -317,17 +465,64 @@ impl TableDelegate for Delegate {
             .flex()
             .items_center()
             .gap_1()
-            .child(
-                ui.label(self.columns[index].name.clone(), TEXT, FONT_BODY)
+            .child({
+                use crate::icons::{Icon, IconName};
+                let active = self
+                    .model
+                    .order
+                    .filter(|(i, _)| *i == index)
+                    .map(|(_, asc)| asc);
+                let glyph = match active {
+                    Some(true) => IconName::ArrowUp01,
+                    Some(false) => IconName::ArrowDown01,
+                    None => IconName::Sorting01,
+                };
+                div()
+                    .id(("sort-head", index))
+                    .debug_selector(move || format!("table-sort-{index}"))
                     .flex_1()
-                    .min_w_0(),
-            )
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .text_color(ui.rgb(if active.is_some() { ACCENT_TEXT } else { MUTED }))
+                    .hover(move |v| v.text_color(ui.rgb(ACCENT_TEXT)))
+                    .child(
+                        ui.label(self.columns[index].name.clone(), MUTED, 13.)
+                            .font_weight(FontWeight::MEDIUM)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(Icon::new(glyph).size(14.))
+                    .on_click(cx.listener(move |state, _, window, cx| {
+                        cx.stop_propagation();
+                        let selected = state
+                            .selected_row()
+                            .and_then(|row| state.delegate().row_identity(row));
+                        let order = match active {
+                            None => ColumnSort::Ascending,
+                            Some(true) => ColumnSort::Descending,
+                            Some(false) => ColumnSort::Default,
+                        };
+                        state.delegate_mut().perform_sort(index, order, window, cx);
+                        if let Some(row) =
+                            selected.and_then(|id| state.delegate().index_for_identity(id))
+                        {
+                            state.set_selected_row(row, cx);
+                        } else {
+                            state.scroll_to_row(0, cx);
+                        }
+                    }))
+            })
             .child(
                 Popover::new(("column-filter", index))
                     .trigger_element(
                         div()
                             .id(("filter-trigger", index))
-                            .size(px(24.))
+                            .size(px(16.))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
@@ -401,9 +596,16 @@ impl TableDelegate for Delegate {
                     ui.button_variant(
                         ("table-row-details", source_row),
                         "Open",
-                        ButtonVariant::Primary,
+                        ButtonVariant::Ghost,
                         ControlSize::XSmall,
                         true,
+                    )
+                    .px_0()
+                    .child(
+                        svg()
+                            .path("chevron-right.svg")
+                            .size(px(12.))
+                            .text_color(ui.rgb(ACCENT_TEXT)),
                     )
                     .debug_selector(move || format!("table-row-action-{source_row}"))
                     .on_click(move |_, _, cx| {
@@ -413,17 +615,45 @@ impl TableDelegate for Delegate {
                 )
                 .into_any_element();
         }
+        let glyph = self
+            .row_icon
+            .filter(|_| self.model.columns[col].id == "name")
+            .map(|(key, icon)| icon(self.model.cell(row, key)));
+        let text = (self.formatter)(&self.model.columns[col], self.model.cell(row, col));
         div()
             .h_full()
             .w_full()
             .text_color(ui.rgb(TEXT))
             .flex()
             .items_center()
-            .pr_2()
-            .child((self.formatter)(
-                &self.model.columns[col],
-                self.model.cell(row, col),
-            ))
+            .gap_2()
+            .when_some(glyph, |cell, g| {
+                cell.child(
+                    svg()
+                        .path(g.path())
+                        .size(px(16.))
+                        .flex_none()
+                        .text_color(ui.rgb(MUTED)),
+                )
+            })
+            .child(
+                ui.label(
+                    text,
+                    if self.model.columns[col].id == "name" {
+                        TEXT
+                    } else {
+                        MUTED
+                    },
+                    14.,
+                )
+                .when(self.model.columns[col].id == "name", |v| {
+                    v.font_weight(FontWeight::MEDIUM)
+                })
+                .when(self.model.columns[col].id == "ordinal", |v| v.text_right())
+                .flex_1()
+                .min_w_0()
+                .truncate(),
+            )
             .into_any_element()
     }
 }
@@ -634,7 +864,7 @@ impl FilterEditor {
                 .py_2()
                 .child(Theme::get(cx).meta("No matching values"));
         }
-        const CHOICE_HEIGHT: f32 = 28.;
+        const CHOICE_HEIGHT: f32 = 32.;
         const VISIBLE_ROWS: usize = 6;
         let count = matching.len();
         let list = uniform_list(
@@ -714,7 +944,22 @@ impl Render for FilterEditor {
             .flex()
             .flex_col()
             .gap_2()
-            .child(ui.label("Filter", TEXT, FONT_TITLE));
+            .child(
+                ui.label(
+                    self.table.upgrade().map_or_else(
+                        || "Filter".to_owned(),
+                        |table| {
+                            format!(
+                                "Filter · {}",
+                                table.read(cx).delegate().columns[self.column].name
+                            )
+                        },
+                    ),
+                    TEXT,
+                    15.,
+                )
+                .font_weight(FontWeight::SEMIBOLD),
+            );
         if !matches!(self.kind, model::Kind::Choices(_)) {
             body = body.child(self.operation_picker(ui, cx));
         }

@@ -436,37 +436,7 @@ pub fn commit_with_progress(
         "integrity",
         "Checking output location and source integrity",
     );
-    if let Some(title) = title {
-        ensure!(
-            !title.is_empty()
-                && title.chars().count() <= 160
-                && !title.chars().any(char::is_control),
-            "Invalid variant title"
-        );
-    }
-    ensure!(
-        output.is_absolute()
-            && output
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("save")),
-        "Output must be an absolute .save path"
-    );
-    save::regular_path(output.parent().context("Missing output folder")?)?;
-    let source = fs::canonicalize(&plan.source)?;
-    let destination = fs::canonicalize(output.parent().context("No parent")?)?
-        .join(output.file_name().context("No filename")?);
-    ensure!(
-        source != destination && !output.exists(),
-        "Never overwrite an existing save"
-    );
-    ensure!(
-        save::bounded_read(&plan.source, save::MAX_SAVE)? == plan.source_bytes,
-        "Source changed since dry-run; repeat preview"
-    );
-    ensure!(
-        metadata_bytes(&plan.source)? == plan.source_metadata,
-        "Save metadata changed since preview"
-    );
+    check_destination(plan, output, title)?;
     let ids: Vec<_> = plan
         .selected
         .iter()
@@ -508,6 +478,53 @@ pub fn commit_with_progress(
         fresh.output_bytes == plan.output_bytes,
         "Pack or save changed since preview"
     );
+    persist_verified(plan, output, title, progress)
+}
+
+pub(crate) mod rack;
+
+fn check_destination(plan: &Plan, output: &Path, title: Option<&str>) -> Result<()> {
+    if let Some(title) = title {
+        ensure!(
+            !title.is_empty()
+                && title.chars().count() <= 160
+                && !title.chars().any(char::is_control),
+            "Invalid variant title"
+        );
+    }
+    ensure!(
+        output.is_absolute()
+            && output
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("save")),
+        "Output must be an absolute .save path"
+    );
+    save::regular_path(output.parent().context("Missing output folder")?)?;
+    let source = fs::canonicalize(&plan.source)?;
+    let destination = fs::canonicalize(output.parent().context("No parent")?)?
+        .join(output.file_name().context("No filename")?);
+    ensure!(
+        source != destination && !output.exists(),
+        "Never overwrite an existing save"
+    );
+    ensure!(
+        save::bounded_read(&plan.source, save::MAX_SAVE)? == plan.source_bytes,
+        "Source changed since dry-run; repeat preview"
+    );
+    ensure!(
+        metadata_bytes(&plan.source)? == plan.source_metadata,
+        "Save metadata changed since preview"
+    );
+    Ok(())
+}
+
+fn persist_verified(
+    plan: &Plan,
+    output: &Path,
+    title: Option<&str>,
+    progress: crate::progress::Reporter<'_>,
+) -> Result<serde_json::Value> {
+    check_destination(plan, output, title)?;
     let backup = sibling(output, ".source-backup");
     let report_path = sibling(output, ".migration.json");
     let metadata_path = output.with_extension("meta.json");
@@ -556,7 +573,12 @@ pub fn commit_with_progress(
         None
     };
     let mut report = plan.report.clone();
-    report["status"] = "staged_pending_native_load".into();
+    report["status"] = if report["scope"] == "rack_placement" {
+        "verified_native_reload"
+    } else {
+        "staged_pending_native_load"
+    }
+    .into();
     report["output"] = json!(output);
     report["backup"] = json!(backup);
     report["thread_metadata_preserved"] = json!(plan.source_metadata.is_some());

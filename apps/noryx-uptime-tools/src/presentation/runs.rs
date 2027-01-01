@@ -318,20 +318,24 @@ impl Manager {
         let ui = self.ui;
         let idle = !self.is_busy();
         let sidebar = Sidebar::new("run-sidebar", &r.sidebar)
+            .width(self.nav_width())
             .area(scrollbars::Area::Maps)
-            .header(ui.island().p_4().child(ui.heading(
-                "New run",
-                if p.selected.is_some() {
-                    "Step 2 of 2 · Mods"
-                } else {
-                    "Step 1 of 2 · Scenario"
-                },
-            )))
-            .footer(self.refresh_mod_button("refresh-runs", cx).w_full());
+            .header(
+                self.run_modes(
+                    false,
+                    if p.selected.is_some() {
+                        "Step 2 of 2 · Mods"
+                    } else {
+                        "Step 1 of 2 · Scenario"
+                    }
+                    .into(),
+                    cx,
+                ),
+            );
         let page = div().flex().gap_2().size_full();
         let main = div().flex_1().min_w_0().min_h_0().flex().flex_col().gap_2();
         let Some(i) = p.selected else {
-            let mut sidebar = sidebar;
+            let mut sources = noryx_ui::sidebar::SidebarGroup::new("run-source-types", "Sources");
             for (filter, label) in ["All scenarios", "Vanilla", "Local", "Workshop"]
                 .into_iter()
                 .enumerate()
@@ -342,10 +346,18 @@ impl Manager {
                     .iter()
                     .filter(|o| filter == 0 || p.source(**o) == filter)
                     .count();
-                sidebar = sidebar.item(
+                sources = sources.item(
                     SidebarItem::new(("run-filter", filter), label)
+                        .icon(
+                            [
+                                noryx_ui::icons::IconName::GridView,
+                                noryx_ui::icons::IconName::Package,
+                                noryx_ui::icons::IconName::Folder01,
+                                noryx_ui::icons::IconName::Store01,
+                            ][filter],
+                        )
                         .selected(r.filter == filter)
-                        .badge(ui.badge(n.to_string(), false))
+                        .badge(ui.label(n.to_string(), MUTED, 12.))
                         .disabled(!idle)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.runs.filter = filter;
@@ -384,49 +396,84 @@ impl Manager {
                         )
                     },
                 );
-                let mut section = ui
-                    .island()
-                    .flex_none()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                ui.label(title, TEXT, FONT_SECTION)
-                                    .font_weight(FontWeight::SEMIBOLD),
+                let mut section = div().flex_none().flex().flex_col().gap_1().mt_3().child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .items_center()
+                        .mb_2()
+                        .child(
+                            ui.label(
+                                if owner.is_none() {
+                                    "Vanilla".to_string()
+                                } else {
+                                    title.clone()
+                                },
+                                TEXT,
+                                FONT_TITLE,
                             )
-                            .child(ui.badge(["", "Vanilla", "Local", "Workshop"][kind], kind == 1))
-                            .child(ui.badge(group.len().to_string(), false)),
-                    )
-                    .when(owner.is_some(), |s| s.child(ui.meta(source)));
+                            .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .when(owner.is_some(), |row| {
+                            row.child(ui.label(source.clone(), MUTED, 13.).flex_1().truncate())
+                        }),
+                );
                 for j in first..start {
                     let scenario = &p.catalog.items[j];
                     let index = self.mod_index.clone();
                     section = section.child(
-                        ui.button(("pick-scenario", j), scenario.title.clone(), false, idle)
-                            .w_full()
-                            .h_auto()
-                            .min_h(px(40.))
-                            .py_2()
-                            .justify_start()
-                            .whitespace_normal()
-                            .debug_selector(move || format!("pick-scenario-{j}"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.is_busy()
-                                    || !std::sync::Arc::ptr_eq(&this.mod_index, &index)
-                                {
-                                    return;
-                                }
-                                this.runs.choose(Some(j), cx);
-                                this.status =
-                                    "Check required packs and add any extras for this run.".into();
-                                this.error = false;
-                            })),
+                        noryx_ui::motion::background(
+                            div()
+                                .id(("pick-scenario", j))
+                                .w_full()
+                                .min_h(px(72.))
+                                .rounded_md()
+                                .flex()
+                                .items_center()
+                                .gap_4()
+                                .px_4()
+                                .py_2()
+                                .when(idle, |v| v.cursor_pointer())
+                                .child(site_art::illustration(&scenario.title, 80.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            ui.label(scenario.title.clone(), TEXT, 14.)
+                                                .font_weight(FontWeight::SEMIBOLD),
+                                        )
+                                        .child(
+                                            ui.label(scenario.id.clone(), MUTED, 13.).truncate(),
+                                        ),
+                                )
+                                .child(ui.label(
+                                    ["", "Vanilla", "Local", "Workshop"][kind],
+                                    MUTED,
+                                    12.,
+                                ))
+                                .child(ui.label("Choose mods", ACCENT_TEXT, 13.))
+                                .child(
+                                    svg()
+                                        .path("chevron-right.svg")
+                                        .size(px(14.))
+                                        .text_color(ui.rgb(ACCENT_TEXT)),
+                                ),
+                            ui.rgb(if ui.dark { 0x20242c } else { SURFACE }),
+                            ui.rgb(0x30313B),
+                            0.,
+                        )
+                        .enabled(idle)
+                        .debug_selector(move || format!("pick-scenario-{j}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.is_busy() || !std::sync::Arc::ptr_eq(&this.mod_index, &index) {
+                                return;
+                            }
+                            this.runs.choose(Some(j), cx);
+                            this.status =
+                                "Check required packs and add any extras for this run.".into();
+                            this.error = false;
+                        })),
                     );
                 }
                 list = list.child(section);
@@ -438,17 +485,33 @@ impl Manager {
                     "No scenarios found for this source."
                 })));
             }
-            return page.child(sidebar).child(
-                main.child(ui.island().p_4().flex_none().child(ui.heading(
+            return page.child(sidebar.group(sources)).child(
+                main.child(ui.page_title(
                     "Choose a scenario",
-                    "Select a starting world. You can add optional mods in the next step.",
-                )))
-                .child(r.choices.view(ui.0, scrollbars::Area::Creator, list)),
+                    format!(
+                        "Step 1 of 2 · {}",
+                        ["All scenarios", "Vanilla", "Local", "Workshop"][r.filter]
+                    ),
+                ))
+                .child(
+                    ui.island()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .p_4()
+                        .child(r.choices.view(ui.0, scrollbars::Area::Creator, list)),
+                ),
             );
         };
         let scenario = &p.catalog.items[i];
         let back = ui
-            .button("runs-back", "‹  Back to scenarios", false, idle)
+            .icon_button(
+                "runs-back",
+                noryx_ui::icons::IconName::ArrowLeft01,
+                "Back to scenarios",
+                false,
+                idle,
+            )
             .debug_selector(|| "runs-back".into())
             .w_full()
             .on_click(cx.listener(|this, _, _, cx| {
@@ -545,7 +608,10 @@ impl Manager {
         let problem = p.problem.as_deref();
         let footer = ui
             .island()
-            .p_4()
+            .debug_selector(|| "run-actions".into())
+            .px_4()
+            .py_2()
+            .h(px(48.))
             .flex_none()
             .flex()
             .gap_3()
@@ -567,7 +633,8 @@ impl Manager {
                     FONT_SMALL,
                 )
                 .flex_1()
-                .min_w_0(),
+                .min_w_0()
+                .truncate(),
             )
             .child(
                 ui.button(
@@ -579,19 +646,32 @@ impl Manager {
                 .on_click(cx.listener(|this, _, _, cx| this.create_run(cx))),
             );
         page.child(sidebar).child(
-            main.child(ui.island().flex_none().p_4().child(ui.heading(
+            main.child(ui.page_title(
                 "Choose mods",
                 "Required packages stay in this run. Add only the extras you want.",
-            )))
+            ))
             .child(
-                ui.island()
-                    .p_4()
+                div()
                     .flex()
-                    .gap_4()
+                    .gap_2()
                     .flex_1()
                     .min_h_0()
-                    .child(self.run_column(false, cx))
-                    .child(self.run_column(true, cx)),
+                    .child(
+                        ui.island()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .p_4()
+                            .child(self.run_column(false, cx)),
+                    )
+                    .child(
+                        ui.island()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .p_4()
+                            .child(self.run_column(true, cx)),
+                    ),
             )
             .child(footer),
         )

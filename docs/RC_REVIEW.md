@@ -16,4 +16,4 @@ To see an available update without publishing a future version, open target/upda
 
 Headless GPUI tests use an in-memory TestPlatform, never a native desktop window, discovery or network installation. New native GUI use/capture requires fresh concrete consent. No CI, signing, push or publication is part of this local review handoff.
 
-- Normal startup prefers 1600x900 logical pixels, centered in the primary work area, with at least 5% on every side. Smaller work areas clamp each axis to 90%; the minimum size cannot force the startup window outside these bounds. On Windows the taskbar is excluded. Narrow windows use compact tool icons.
+- Normal startup prefers 1800x1000 logical pixels, centered in the primary work area, with at least 5% on every side. Smaller work areas clamp each axis to 90%; the minimum size cannot force the startup window outside these bounds. On Windows the taskbar is excluded. Narrow windows use compact tool icons.

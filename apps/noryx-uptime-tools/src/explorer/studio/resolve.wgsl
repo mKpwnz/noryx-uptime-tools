@@ -13,9 +13,9 @@ fn contribution(z:f32,p:vec2i,limit:vec2i) -> f32 {
 fn resolve(p:vec2i,factor:i32) -> vec4f {
     let limit = vec2i(textureDimensions(lit))-1;
     let q = p*factor;
-    var c = textureLoad(lit,q,0).rgb;
+    var c = textureLoad(lit,q,0);
     if factor==2 {
-        c = (c + textureLoad(lit,q+vec2i(1,0),0).rgb + textureLoad(lit,q+vec2i(0,1),0).rgb + textureLoad(lit,q+vec2i(1,1),0).rgb)*0.25;
+        c = (c + textureLoad(lit,q+vec2i(1,0),0) + textureLoad(lit,q+vec2i(0,1),0) + textureLoad(lit,q+vec2i(1,1),0))*0.25;
     }
     let z = textureLoad(depth,q,0);
     var shade = 0.0;
@@ -26,7 +26,7 @@ fn resolve(p:vec2i,factor:i32) -> vec4f {
             shade += max(0.0,contribution(z,q+delta,limit)+contribution(z,q-delta,limit)-0.07);
         }
     }
-    return vec4f(c*max(0.42,1.0-shade*0.063),1.0);
+    return vec4f(c.rgb*max(0.42,1.0-shade*0.063),c.a);
 }
 @fragment fn one(@builtin(position) p:vec4f) -> @location(0) vec4f {
     return resolve(vec2i(p.xy),1);

@@ -223,11 +223,19 @@ test('legacy aliases have identical bytes and the versioned license asset contai
 });
 
 
-test('oversized legacy update bridges fail before drafting or uploading', async t => {
+test('large current packages keep their download but never expose an unsafe legacy alias', t => {
     const directory = assets(t);
     fs.truncateSync(path.join(directory, FILES.windows), 32 * 1024 * 1024 + 1);
+    fs.truncateSync(path.join(directory, FILES.linux), 32 * 1024 * 1024);
+    const names = readAssets(directory, version).map(a => a.name);
+    assert.deepEqual(names.sort(), [...Object.values(FILES), LEGACY.linux, licensesFile(version)].sort());
+});
+
+test('packages outside the current updater limit fail before drafting or uploading', async t => {
+    const directory = assets(t);
+    fs.truncateSync(path.join(directory, FILES.windows), 128 * 1024 * 1024 + 1);
     const mock = api();
-    await assert.rejects(createDraft({...mock, context, prNumber: 7, directory}), /32 MiB/);
+    await assert.rejects(createDraft({...mock, context, prNumber: 7, directory}), /128 MiB/);
     assert.equal(mock.writes.length, 0);
 });
 

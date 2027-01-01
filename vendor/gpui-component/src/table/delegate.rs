@@ -25,6 +25,14 @@ pub trait TableDelegate: Sized + 'static {
     /// This only call on Table prepare or refresh.
     fn column(&self, col_ix: usize, cx: &App) -> &Column;
 
+    /// Delegates with a stable row identity can keep selection after a sort.
+    fn row_identity(&self, _index: usize) -> Option<usize> {
+        None
+    }
+    fn index_for_identity(&self, _identity: usize) -> Option<usize> {
+        None
+    }
+
     /// Perform sort on the column at the given index.
     fn perform_sort(
         &mut self,

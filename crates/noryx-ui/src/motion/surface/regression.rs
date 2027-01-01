@@ -78,6 +78,7 @@ fn hover_covers_controls_from_every_side_and_survives_opaque_children(cx: &mut T
                 state.borrow().hovered,
                 "Missing hover bordered={bordered} primary={primary} at {x},{y}"
             );
+            assert!(state.borrow().tween.from >= 0.8);
             state.borrow_mut().tween.start = Instant::now() - Duration::from_secs(1);
             redraw(cx, &view);
             if bordered {
@@ -147,15 +148,29 @@ fn actual_select_options_tint_selection_and_only_fill_other_rows_on_hover(cx: &m
                 state.borrow().hovered,
                 "Option text must not block full-row hover"
             );
+            cx.draw(point(px(0.), px(0.)), size(px(240.), px(100.)), |_, _| {
+                view.clone().into_any_element()
+            });
+            assert!(probe.borrow().applied.unwrap().a >= 0.79);
             state.borrow_mut().tween.start = Instant::now() - Duration::from_secs(1);
             cx.draw(point(px(0.), px(0.)), size(px(240.), px(100.)), |_, _| {
-                view.into_any_element()
+                view.clone().into_any_element()
             });
             assert_eq!(
                 probe.borrow().applied,
                 Some(ui.rgb(crate::HOVER)),
                 "Hover must preserve the selected fill and remain neutral for other rows"
             );
+            cx.simulate_mouse_move(point(px(220.), px(80.)), None, Modifiers::default());
+            assert!(!state.borrow().hovered);
+            assert!(state.borrow().tween.duration <= motion::OPTION_HOVER_DURATION);
+            if !selected {
+                state.borrow_mut().tween.start = Instant::now() - Duration::from_secs(1);
+                cx.draw(point(px(0.), px(0.)), size(px(240.), px(100.)), |_, _| {
+                    view.into_any_element()
+                });
+                assert_eq!(probe.borrow().applied.unwrap().a, 0.);
+            }
         }
     }
 }
@@ -182,7 +197,10 @@ fn top_navigation_keeps_the_selected_surface_neutral_for_both_accents() {
     for accent in [crate::Accent::Blue, crate::Accent::Lime] {
         let ui = Ui::new(true, accent);
         let selected = ui.navigation_item("selected-nav-test", "Tools", "mods.svg", true);
-        assert_eq!(selected.base, ui.rgb(SURFACE));
+        let inactive = ui.navigation_item("inactive-nav-test", "Tools", "mods.svg", false);
+        assert_eq!(inactive.base, ui.rgb(crate::SIDEBAR));
+        assert_eq!(selected.base, ui.rgb(crate::HOVER));
+        assert_ne!(selected.base, inactive.base);
         assert_ne!(selected.base, ui.rgb(crate::ACCENT_BG));
     }
 }

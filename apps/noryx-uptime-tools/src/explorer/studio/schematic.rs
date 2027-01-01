@@ -60,6 +60,7 @@ impl Part {
 impl Mesh {
     pub fn schematic(base: &Chassis) -> Self {
         let mut part = Part {
+            slots: vec![0],
             vertices: vec![],
             ids: vec![],
             color: [1.; 3],
@@ -119,6 +120,7 @@ impl Mesh {
                     markers.push(Marker {
                         p: (p + Vec3::Z * sign * 0.006).to_array(),
                         power: kind == 2,
+                        psu: false,
                     });
                 }
             }

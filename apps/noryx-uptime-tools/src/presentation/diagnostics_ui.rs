@@ -241,11 +241,8 @@ impl Manager {
     pub(super) fn diagnostics_page(&self, cx: &Context<Self>) -> Div {
         let ui = self.ui;
         let state = &self.diagnostics;
-        let mut navigation = noryx_ui::sidebar::Sidebar::new(
-            "diagnostics-navigation",
-            &self.scrolls[scrollbars::Area::SettingsNav as usize],
-        )
-        .header(ui.section_title("Diagnostics", 5, None));
+        let mut navigation =
+            noryx_ui::sidebar::SidebarGroup::new("diagnostic-sources", "Data sources");
         for (index, tab, name) in [
             (0, Tab::Overview, "Overview"),
             (1, Tab::ModLogs, "Mod logs"),
@@ -258,7 +255,16 @@ impl Manager {
                     SharedString::from(format!("diag-tab-{index}")),
                     name,
                 )
-                .icon_path("shield.svg")
+                .icon({
+                    use noryx_ui::icons::IconName;
+                    [
+                        IconName::DashboardSquare01,
+                        IconName::File01,
+                        IconName::Activity01,
+                        IconName::Package,
+                        IconName::Database,
+                    ][index]
+                })
                 .selected(state.tab == tab)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.diagnostics.tab = tab;
@@ -267,12 +273,17 @@ impl Manager {
                 })),
             );
         }
-        let mut header = ui.island().px_5().py_3().child(ui.heading(
-            "Live Save Diagnostics",
-            "Live session and selected save are independent. Sources are read-only.",
-        ));
+        let mut header = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .flex_none()
+            .child(ui.page_title(
+                "Live Save Diagnostics",
+                "Live session and selected save are independent. Sources are read-only.",
+            ));
         if matches!(state.tab, Tab::ModLogs | Tab::GameLog) {
-            header = header.child(self.diagnostic_log_controls(cx));
+            header = header.child(ui.island().p_2().child(self.diagnostic_log_controls(cx)));
         }
         let content = match state.tab {
             Tab::Overview => self.diagnostics_overview(cx),
@@ -285,30 +296,35 @@ impl Manager {
             .p_3()
             .overflow_y_scroll()
             .child(content);
-        let footer = ui.island().px_4().py_3().flex().gap_3().items_center()
+        let footer = ui.island().px_4().py_2().flex().gap_3().items_center()
             .child(ui.label(state.message.clone(), MUTED, 11.).flex_1().min_w_0())
             .child(ui.button("diag-pause", if state.paused { "Resume display" } else { "Pause display" }, false, state.connection.is_some()).on_click(cx.listener(|this, _, _, cx| {
                 if this.diagnostics.connection.is_some() { this.diagnostics.paused = !this.diagnostics.paused; this.diagnostics.message = if this.diagnostics.paused { "Display paused. Reception continues in a bounded 10,000-line history; the game keeps running." } else { "Display resumed." }.into(); cx.notify(); }
             })))
-            .child(ui.button("diag-export", if state.exporting { "Exporting…" } else { match state.tab { Tab::ModLogs => "Export all mod logs", Tab::GameLog => "Export game log", Tab::Save => "Export save report", _ => "Export diagnostics" } }, false, !state.exporting && (state.snapshot.is_some() || state.report.is_some())).on_click(cx.listener(|this, _, _, cx| this.export_diagnostics(cx))));
-        div().flex().size_full().gap_2().child(navigation).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(header)
-                .child(
-                    ui.island()
-                        .p_2()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .child(self.scroller(scrollbars::Area::Diagnostics, content, cx)),
-                )
-                .child(footer),
-        )
+            .child(ui.icon_button("diag-export", noryx_ui::icons::IconName::FileExport, if state.exporting { "Exporting…" } else { match state.tab { Tab::ModLogs => "Export all mod logs", Tab::GameLog => "Export game log", Tab::Save => "Export save report", _ => "Export diagnostics" } }, false, !state.exporting && (state.snapshot.is_some() || state.report.is_some())).on_click(cx.listener(|this, _, _, cx| this.export_diagnostics(cx))));
+        div()
+            .flex()
+            .size_full()
+            .gap_2()
+            .child(self.settings_sidebar(cx).group(navigation))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(header)
+                    .child(
+                        ui.island()
+                            .p_2()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .child(self.scroller(scrollbars::Area::Diagnostics, content, cx)),
+                    )
+                    .child(footer),
+            )
     }
 
     fn diagnostics_overview(&self, cx: &Context<Self>) -> Div {

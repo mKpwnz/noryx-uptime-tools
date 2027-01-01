@@ -18,6 +18,7 @@ pub struct Theme {
     pub dark: bool,
     pub accent: Accent,
     pub typography: Typography,
+    pub islands: bool,
 }
 impl Global for Theme {}
 
@@ -27,6 +28,7 @@ impl Theme {
             dark,
             accent,
             typography: Typography::Exo2,
+            islands: false,
         }
     }
     pub fn with_typography(mut self, typography: Typography) -> Self {
@@ -48,13 +50,13 @@ impl Theme {
             .unwrap_or(Self::new(true, Accent::Blue))
     }
     pub fn canvas(self) -> u32 {
-        if self.dark { 0x09090B } else { 0xECEEF3 }
+        if self.dark { 0x0C0E12 } else { 0xECEEF3 }
     }
     pub fn foreground(self) -> u32 {
-        if self.dark { 0xE7E9EF } else { 0x20242C }
+        if self.dark { 0xF2F4F8 } else { 0x20242C }
     }
     pub fn input(self) -> u32 {
-        if self.dark { 0x1C1C21 } else { 0xFFFFFF }
+        if self.dark { 0x272B34 } else { 0xFFFFFF }
     }
     pub fn resolve(self, token: u32) -> u32 {
         if self.accent == Accent::Lime {
@@ -69,16 +71,19 @@ impl Theme {
         }
         if self.dark {
             match token {
-                BG => 0x121215,
+                BG => 0x191C22,
+                ACCENT_TEXT => 0x60C1FF,
                 SIDEBAR => self.canvas(),
-                SURFACE => 0x1C1C21,
-                BORDER => 0x303038,
+                SURFACE => 0x272B34,
+                BORDER => 0x414854,
                 TEXT => self.foreground(),
-                MUTED => 0xA6ACB9,
-                0x2C2C32 => 0x35353F,
-                0x26272F | 0x30313B => 0x35353F,
+                MUTED => 0xA9B3C2,
+                HOVER if self.islands => 0x303845,
+                0x30313B if self.islands => 0x282f39,
+                0x2C2C32 => 0x343A45,
+                0x26272F | 0x30313B => 0x292E37,
                 0x535566 => 0x777F90,
-                ACCENT_BG => 0x08283F,
+                ACCENT_BG => 0x1D3B53,
                 0x06351D | 0x042113 => 0x0F3021,
                 0x400706 | 0x290404 => 0x371D24,
                 0x352700 => 0x493D24,

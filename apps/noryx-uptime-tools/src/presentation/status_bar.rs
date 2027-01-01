@@ -3,17 +3,17 @@ use super::*;
 use noryx_ui::StatusTone;
 fn connection(discovering: bool, found: bool, error: bool) -> (StatusTone, &'static str) {
     if discovering {
-        (StatusTone::Blue, "FINDING UPTIME…")
+        (StatusTone::Blue, "Finding Uptime…")
     } else if !found {
-        (StatusTone::Red, "UPTIME NOT FOUND")
+        (StatusTone::Red, "Uptime not found")
     } else if error {
-        (StatusTone::Yellow, "UPTIME FOUND · ATTENTION NEEDED")
+        (StatusTone::Yellow, "Uptime found · Attention needed")
     } else {
-        (StatusTone::Green, "UPTIME FOUND")
+        (StatusTone::Green, "Uptime found")
     }
 }
 impl Manager {
-    pub(super) fn status_bar(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn status_bar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let (tone, connection) = connection(
             matches!(self.operation, Some(loading::Operation::Discover)),
             self.discovery.game.is_some(),
@@ -24,39 +24,75 @@ impl Manager {
         } else if self.operation.is_some() {
             self.activity.detail.clone()
         } else {
-            "READY".into()
+            "Ready".into()
         };
-        let context = self.page.navigation().1.to_uppercase();
-        self.ui
-            .status_bar()
+        let ui = self.ui;
+        let width = f32::from(window.viewport_size().width);
+        let compact = width < 1180.;
+        let color = match tone {
+            StatusTone::Red => 0xe95764,
+            StatusTone::Green => 0x2ccc88,
+            StatusTone::Yellow => 0xe2b747,
+            StatusTone::Blue => ACCENT,
+        };
+        let activity_width = (width - if compact { 715. } else { 930. }).clamp(96., 480.);
+        let available = self.updater.available.is_some();
+        let version = format!(
+            "{}v{}",
+            if available {
+                "Update available  ·  "
+            } else if width >= 1500. {
+                "Uptime Tools  "
+            } else {
+                ""
+            },
+            env!("CARGO_PKG_VERSION")
+        );
+        let activity = ui
+            .status_text("")
+            .max_w(px(activity_width))
+            .debug_selector(|| "tools-activity-status".into())
+            .child(
+                ui.label(
+                    status.clone(),
+                    if self.error { 0xe95764 } else { MUTED },
+                    FONT_SMALL,
+                )
+                .flex_shrink()
+                .line_height(px(16.2))
+                .truncate(),
+            );
+        ui.status_bar()
             .debug_selector(|| "tools-status-bar".into())
             .child(
-                self.ui
-                    .status_group()
-                    .w(px(layout::SIDEBAR_WIDTH))
-                    .flex_shrink_0()
+                ui.status_group()
+                    .flex_none()
                     .debug_selector(|| "tools-status-left".into())
                     .child(
-                        self.ui
-                            .status_badge(connection, Some(tone))
-                            .w_full()
-                            .debug_selector(|| "tools-connection-status".into()),
+                        ui.status_text("")
+                            .gap(px(7.))
+                            .debug_selector(|| "tools-connection-status".into())
+                            .child(div().size(px(7.)).rounded_full().bg(rgb(color)))
+                            .child(ui.label(
+                                if compact && self.error && self.discovery.game.is_some() {
+                                    "Uptime found"
+                                } else {
+                                    connection
+                                },
+                                TEXT,
+                                FONT_SMALL,
+                            )),
                     ),
             )
             .child(
-                self.ui
-                    .status_group()
-                    .w(px(0.))
+                ui.status_group()
                     .flex_1()
+                    .min_w_0()
                     .debug_selector(|| "tools-status-right".into())
+                    .child(noryx_ui::tooltip::text("activity-detail", status, activity))
                     .child(
-                        self.ui
-                            .status_badge(status, None)
-                            .debug_selector(|| "tools-activity-status".into()),
-                    )
-                    .child(
-                        self.ui
-                            .status_spacer()
+                        div()
+                            .flex_1()
                             .debug_selector(|| "tools-status-right-space".into()),
                     )
                     .when_some(
@@ -73,12 +109,12 @@ impl Manager {
                                 .collect::<String>();
                             let badge = noryx_ui::motion::background(
                                 self.ui
-                                    .status_badge(format!("SNAPSHOT {short}"), None)
+                                    .status_text(format!("Snapshot {short}"))
                                     .id("copy-snapshot-hash")
                                     .flex_none()
                                     .cursor_pointer()
                                     .debug_selector(|| "snapshot-hash-badge".into()),
-                                self.ui.rgb(BG),
+                                self.ui.rgb(SIDEBAR),
                                 self.ui.rgb(HOVER),
                                 0.,
                             )
@@ -104,12 +140,52 @@ impl Manager {
                             ))
                         },
                     )
-                    .child(
-                        self.ui
-                            .status_badge(context, None)
-                            .flex_shrink_0()
-                            .debug_selector(|| "tools-context-status".into()),
-                    ),
+                    .when(!compact, |bar| {
+                        bar.child(
+                            ui.status_text(self.page.navigation().1)
+                                .flex_none()
+                                .debug_selector(|| "tools-context-status".into()),
+                        )
+                    })
+                    .when(crate::build_info::DEV_BUILD, |bar| {
+                        bar.child(ui.label("DEV BUILD", 0xffbe61, FONT_SMALL).flex_none())
+                    })
+                    .when(crate::update::test_mode::active(), |bar| {
+                        bar.child(ui.label("LOCAL TEST", 0xffbe61, FONT_SMALL).flex_none())
+                    })
+                    .child(if self.planner.owner.is_some() {
+                        ui.status_text(format!("v{}", env!("CARGO_PKG_VERSION")))
+                            .into_any_element()
+                    } else {
+                        noryx_ui::motion::background(
+                            ui.status_text(version)
+                                .id("footer-updates")
+                                .px(px(6.))
+                                .font_weight(FontWeight(490.))
+                                .rounded(px(4.))
+                                .flex_none()
+                                .gap_1()
+                                .cursor_pointer()
+                                .debug_selector(|| "menu-updates".into())
+                                .child(
+                                    svg()
+                                        .path(noryx_ui::icons::IconName::Download01.path())
+                                        .size(px(15.))
+                                        .text_color(ui.color(if available {
+                                            ACCENT_TEXT
+                                        } else {
+                                            MUTED
+                                        })),
+                                ),
+                            ui.rgb(SIDEBAR),
+                            ui.rgb(HOVER),
+                            0.,
+                        )
+                        .on_click(
+                            cx.listener(|v, _, window, cx| v.navigate(Page::Updates, window, cx)),
+                        )
+                        .into_any_element()
+                    }),
             )
     }
 }
@@ -122,12 +198,12 @@ mod tests {
         assert_eq!(connection(false, false, false).0, StatusTone::Red);
         assert_eq!(connection(false, true, true).0, StatusTone::Yellow);
         assert_eq!(connection(false, true, false).0, StatusTone::Green);
-        assert_eq!(connection(false, true, false).1, "UPTIME FOUND");
-        assert_eq!(connection(true, false, false).1, "FINDING UPTIME…");
+        assert_eq!(connection(false, true, false).1, "Uptime found");
+        assert_eq!(connection(true, false, false).1, "Finding Uptime…");
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod regression {
     use crate::{
         presentation::{Manager, theme},
@@ -146,12 +222,15 @@ mod regression {
         let target = slot.clone();
         let (root, cx) = cx.add_window_view(|window, cx| {
             let manager = cx.new(|cx| {
-                Manager::with_preferences(
+                let mut manager = Manager::with_preferences(
                     window,
                     cx,
                     WindowAppearance::Dark,
                     theme::Preferences::default(),
-                )
+                );
+                manager.applied_caption =
+                    Some(manager.preferences.appearance.dark(window.appearance()));
+                manager
             });
             *target.borrow_mut() = Some(manager.clone());
             noryx_ui::catalog::Root::new(manager, window, cx)
@@ -175,6 +254,15 @@ mod regression {
         cx.simulate_click(badge.center(), Modifiers::default());
         let copied = cx.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap());
         assert_eq!(copied, expected);
+        // The confirmation toast also starts with "Snapshot". Match the actual hash.
+        let badge_text = format!(
+            "Snapshot {}",
+            expected
+                .trim_start_matches("sha256:")
+                .chars()
+                .take(12)
+                .collect::<String>()
+        );
         for (page, visible) in [
             (crate::presentation::Page::Settings, false),
             (crate::presentation::Page::Sandbox, false),
@@ -190,12 +278,7 @@ mod regression {
                 root.clone().into_any_element()
             });
             let labels = cx.update(|_, cx| noryx_ui::text::TextAudit::take(cx));
-            assert_eq!(
-                labels
-                    .iter()
-                    .any(|label| label.text.starts_with("SNAPSHOT ")),
-                visible
-            );
+            assert_eq!(labels.iter().any(|label| label.text == badge_text), visible);
             assert!(manager.read_with(cx, |this, _| this.loaded.is_some()
                 && this.selected_save.is_some()));
         }
@@ -209,11 +292,7 @@ mod regression {
             root.clone().into_any_element()
         });
         let labels = cx.update(|_, cx| noryx_ui::text::TextAudit::take(cx));
-        assert!(labels.iter().any(|label| label.text == "READY"));
-        assert!(
-            !labels
-                .iter()
-                .any(|label| label.text.starts_with("SNAPSHOT "))
-        );
+        assert!(labels.iter().any(|label| label.text == "Ready"));
+        assert!(!labels.iter().any(|label| label.text == badge_text));
     }
 }

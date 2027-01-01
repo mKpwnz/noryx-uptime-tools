@@ -16,7 +16,9 @@ pub(super) struct Editor {
     pub section: Section,
     fields: [fields::FieldState; 2],
     original_cash: Option<i64>,
-    original_title: String,
+    pub(super) original_title: String,
+    pub(super) inspector_width: Option<f32>,
+    pub(super) inspector_drag: Option<(Pixels, f32)>,
     pub(super) beta: beta_ui::State,
 }
 impl Editor {
@@ -27,6 +29,8 @@ impl Editor {
             fields: std::array::from_fn(|_| fields::FieldState::new(cx)),
             original_cash: None,
             original_title: String::new(),
+            inspector_width: None,
+            inspector_drag: None,
             beta: beta_ui::State::new(window, cx),
         }
     }
@@ -113,19 +117,20 @@ impl Manager {
             .flex()
             .flex_col()
             .gap_2()
+            .child(ui.page_title(
+                "General",
+                format!("Snapshot · {}", self.editor.original_title),
+            ))
             .child(
-                ui.island()
-                    .p_4()
-                    .child(ui.heading("General", "Settings for the selected snapshot")),
-            )
-            .child(
-                self.scroller(
-                    scrollbars::Area::Settings,
-                    div()
-                        .id("snapshot-editor-content")
-                        .overflow_y_scroll()
-                        .child(body),
-                    cx,
+                ui.island().flex_1().min_h_0().flex().px_5().py_4().child(
+                    self.scroller(
+                        scrollbars::Area::Settings,
+                        div()
+                            .id("snapshot-editor-content")
+                            .overflow_y_scroll()
+                            .child(body),
+                        cx,
+                    ),
                 ),
             )
     }
@@ -140,11 +145,118 @@ impl Manager {
                 .child(ui.label(format!("CSIM {} · Compatibility mode",saved.raw[4]), TEXT, FONT_BODY))
                 .child(ui.meta("Only validated settings are editable. Snapshot diagnostics lists unavailable and additional fields.")));
         }
+        if let Some(entry) = self
+            .discovery
+            .saves
+            .iter()
+            .find(|e| Some(&e.path) == self.selected_save.as_ref())
+            && let Some(saved) = &self.loaded
+        {
+            content = content.child(
+                ui.site_summary(
+                    &entry.site,
+                    self.viewport_width,
+                    [
+                        ("Map", entry.site.clone()),
+                        (
+                            "Progress",
+                            entry
+                                .day
+                                .map_or_else(|| "Unknown".into(), |day| format!("Day {day}")),
+                        ),
+                        ("Format", format!("CSIM {}", saved.raw[4])),
+                        (
+                            "Last saved",
+                            self.save_date_label(Some(entry.modified_secs))
+                                .trim_start_matches("Last saved: ")
+                                .to_owned(),
+                        ),
+                    ],
+                )
+                .mb_4(),
+            );
+        }
+        content = content.child(
+            ui.label("Snapshot settings", TEXT, FONT_TITLE)
+                .font_weight(FontWeight::SEMIBOLD)
+                .my_2(),
+        );
         for field in [Field::Title, Field::Cash] {
             content = content.child(self.editor_field(field, cx));
         }
-        content.child(ui.island().p_4()
-            .child(ui.label("One snapshot for all changes", TEXT, FONT_BODY).font_weight(FontWeight::SEMIBOLD))
-            .child(ui.meta("Apply stages an edit. Review changes checks all pages together. Save snapshot creates a new copy and a backup. Your original stays unchanged.").mt_2()))
+        let mut jumps = div().flex().flex_wrap().gap_2();
+        for (i, (label, target)) in [
+            ("Overview", Section::Beta(save::analysis::Area::Overview)),
+            ("Mods", Section::Mods),
+            (
+                "Hardware & parts",
+                Section::Beta(save::analysis::Area::Hardware),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            use noryx_ui::icons::{Icon, IconName};
+            let (glyph, description) = match target {
+                Section::Mods => (
+                    IconName::Package,
+                    format!(
+                        "{} selected packages",
+                        self.loaded.as_ref().map_or(0, |save| save
+                            .active
+                            .len()
+                            .saturating_sub(self.removals.len())
+                            + self.additions.len())
+                    ),
+                ),
+                Section::Beta(save::analysis::Area::Hardware) => {
+                    (IconName::Server, "Inspect racks and devices".to_owned())
+                }
+                _ => (
+                    IconName::DashboardSquare01,
+                    "Review activity and incidents".to_owned(),
+                ),
+            };
+            let base = ui.rgb(BG).blend(ui.rgb(SURFACE).opacity(0.55));
+            jumps = jumps.child(
+                noryx_ui::motion::background(
+                    div()
+                        .id(("snapshot-jump", i))
+                        .flex_1()
+                        .min_w(px(210.))
+                        .h(px(68.))
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .rounded_md()
+                        .text_color(ui.rgb(MUTED))
+                        .when(!self.is_busy(), |row| row.cursor_pointer())
+                        .child(Icon::new(glyph).size(16.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(ui.label(label, TEXT, 14.).font_weight(FontWeight::SEMIBOLD))
+                                .child(ui.label(description, MUTED, 13.).truncate()),
+                        )
+                        .child(Icon::new(IconName::ChevronRight).size(14.)),
+                    base,
+                    ui.rgb(HOVER),
+                    0.,
+                )
+                .enabled(!self.is_busy())
+                .on_click(cx.listener(move |v, _, w, cx| v.editor_navigate(target, w, cx))),
+            );
+        }
+        content
+            .child(
+                ui.label("Explore snapshot", TEXT, FONT_TITLE)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .mt_6()
+                    .mb_3(),
+            )
+            .child(jumps)
+            .pb_4()
     }
 }

@@ -1,11 +1,18 @@
 use super::{Manager, layout::LibraryPage, theme::Preferences};
-use gpui::{AppContext, TestAppContext, WindowAppearance};
+#[cfg(target_os = "linux")]
+use gpui::AppContext;
+use gpui::{TestAppContext, WindowAppearance};
 use std::path::PathBuf;
+
+fn library_fixture(window: &mut gpui::Window, cx: &mut gpui::Context<Manager>) -> Manager {
+    let mut manager =
+        Manager::with_preferences(window, cx, WindowAppearance::Dark, Preferences::default());
+    manager.applied_caption = Some(manager.preferences.appearance.dark(window.appearance()));
+    manager
+}
 #[gpui::test]
 fn back_clears_active_savegame_snapshot_and_pending_mod_changes(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        Manager::with_preferences(window, cx, WindowAppearance::Dark, Preferences::default())
-    });
+    let (view, cx) = cx.add_window_view(library_fixture);
     view.update(cx, |this, cx| {
         this.selected_run = Some("synthetic-run".into());
         this.selected_save = Some(PathBuf::from("synthetic-test.save"));
@@ -29,14 +36,12 @@ fn actual_savegame_and_snapshot_lists_preserve_metadata_width_with_overflow(
     cx.update(noryx_ui::text::TextAudit::enable);
     for (count, snapshots, known_status) in [
         (1, false, true),
-        (16, false, true),
+        (32, false, true),
         (1, true, true),
-        (16, true, true),
-        (16, true, false),
+        (32, true, true),
+        (32, true, false),
     ] {
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            Manager::with_preferences(window, cx, WindowAppearance::Dark, Preferences::default())
-        });
+        let (view, cx) = cx.add_window_view(library_fixture);
         view.update(cx, |this, _| {
             this.page = super::Page::ModManager;
             this.discovery.saves = (0..count)
@@ -68,6 +73,12 @@ fn actual_savegame_and_snapshot_lists_preserve_metadata_width_with_overflow(
                 this.library_page = LibraryPage::Snapshots;
             }
         });
+        let row_id = if snapshots {
+            "library-snapshot"
+        } else {
+            "sidebar-row-NORYX Game Hosting - Final Test"
+        };
+        cx.simulate_resize(size(px(1440.), px(900.)));
         // Multiple frames include the first-layout scrollbar gutter update.
         for _ in 0..3 {
             cx.draw(point(px(0.), px(0.)), size(px(1440.), px(900.)), |_, _| {
@@ -91,10 +102,11 @@ fn actual_savegame_and_snapshot_lists_preserve_metadata_width_with_overflow(
                         view.clone().into_any_element()
                     });
                 }
-                let before = cx.debug_bounds("noryx-entry-card").unwrap().top();
-                cx.simulate_mouse_move(point(px(140.), px(460.)), None, gpui::Modifiers::default());
+                let before = cx.debug_bounds(row_id).unwrap().top();
+                let pointer = point(px(if snapshots { 640. } else { 140. }), px(460.));
+                cx.simulate_mouse_move(pointer, None, gpui::Modifiers::default());
                 cx.simulate_event(gpui::ScrollWheelEvent {
-                    position: point(px(140.), px(460.)),
+                    position: pointer,
                     delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-90.))),
                     ..Default::default()
                 });
@@ -103,7 +115,7 @@ fn actual_savegame_and_snapshot_lists_preserve_metadata_width_with_overflow(
                         view.clone().into_any_element()
                     });
                 }
-                let after = cx.debug_bounds("noryx-entry-card").unwrap().top();
+                let after = cx.debug_bounds(row_id).unwrap().top();
                 assert!(
                     after < before,
                     "Library must scroll after navigation: snapshots={snapshots}, round={round}, before={before:?}, after={after:?}"
@@ -111,72 +123,65 @@ fn actual_savegame_and_snapshot_lists_preserve_metadata_width_with_overflow(
             }
         }
         let text_records = cx.update(|_, cx| noryx_ui::text::TextAudit::take(cx));
-        let metadata_text = text_records
-            .iter()
-            .find(|record| record.text.starts_with("Data Center"))
-            .expect("Actual metadata glyph layout");
+        let folder = cx
+            .debug_bounds("sidebar-row-NORYX Game Hosting - Final Test")
+            .unwrap();
+        assert!(folder.size.height >= px(50.));
+        assert!(folder.size.width >= px(230.));
         assert!(
-            metadata_text.width >= 64.
-                && metadata_text.height < 120.
-                && metadata_text.wrapped.lines().count() <= 4,
-            "Actual text collapsed despite wrapper width: {} x {} / {}",
-            metadata_text.width,
-            metadata_text.height,
-            metadata_text.wrapped
-        );
-        let title = cx
-            .debug_bounds("noryx-entry-title")
-            .expect("Last title layout");
-        let subtitle = cx
-            .debug_bounds("noryx-entry-subtitle")
-            .expect("Last metadata layout");
-        let card = cx
-            .debug_bounds("noryx-entry-card")
-            .expect("Compact card bounds");
-        let cash = cx
-            .debug_bounds("noryx-entry-balance")
-            .expect("Money layout");
-        assert!(
-            // Snapshots include the additional date/customer line. A long title and
-            // unknown-status badge may wrap, but every fact must remain readable.
-            card.size.height <= px(if snapshots { 184. } else { 160. }),
-            "Compact list entry too tall: {card:?}"
-        );
-        assert!(
-            cash.right() <= subtitle.right() + px(1.),
-            "Balance overflows title area"
-        );
-        let badge = cx
-            .debug_bounds("noryx-entry-badge")
-            .expect("Status badge layout");
-        assert!(
-            badge.right() <= subtitle.right() + px(1.),
-            "Status badge overflow: {badge:?} / {subtitle:?}"
-        );
-        assert!(
-            subtitle.size.width >= px(240.),
-            "Narrow metadata count={count} snapshots={snapshots}: {subtitle:?}"
-        );
-        assert!(
-            title.size.width >= px(if snapshots { 180. } else { 268. })
-                && title.size.height < px(160.),
-            "Unreadable title count={count} snapshots={snapshots}: {title:?}"
+            text_records
+                .iter()
+                .any(|r| r.text.starts_with("Day 15 · ") && r.text.contains("12\u{a0}customers"))
         );
         if snapshots {
-            let metadata = cx
-                .debug_bounds("noryx-entry-metadata")
-                .expect("Date/customer row");
-            assert!(metadata.top() >= title.bottom() && metadata.bottom() <= subtitle.top());
+            let frame = cx.debug_bounds("library-snapshot").unwrap();
+            let title = cx.debug_bounds("library-snapshot-name").unwrap();
+            let detail = cx.debug_bounds("library-snapshot-info").unwrap();
+            let format = cx.debug_bounds("library-format").unwrap();
+            let action = cx.debug_bounds("library-open").unwrap();
+            assert_eq!(frame.size.height, px(54.));
+            assert_eq!(action.size.height, px(32.));
+            assert!(detail.top() >= title.bottom() && detail.bottom() <= frame.bottom());
+            assert!(detail.size.width >= px(240.) && detail.right() <= format.left());
+            assert!(format.right() <= action.left() && action.right() <= frame.right());
             assert!(
                 text_records
                     .iter()
-                    .any(|record| record.text.contains("12 customers"))
+                    .any(|r| r.text.contains("12\u{a0}customers") && r.height <= 19.)
             );
+            assert!(
+                text_records
+                    .iter()
+                    .any(|r| r.text == "Data Center" && r.width >= 64.)
+            );
+            let body = cx.debug_bounds("library-body").unwrap();
+            let summary = cx.debug_bounds("site-summary").unwrap();
+            assert_eq!(summary.left() - body.left(), px(20.));
+            assert_eq!(summary.top() - body.top(), px(16.));
+            assert_eq!(summary.size.height, px(128.));
+            assert_eq!(
+                cx.debug_bounds("library-title").unwrap().size.height,
+                px(68.)
+            );
+            for (width, height, banner) in [
+                (1366., 768., 128.),
+                (1920., 1080., 152.),
+                (2560., 1440., 152.),
+            ] {
+                let viewport = size(px(width), px(height));
+                cx.simulate_resize(viewport);
+                cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
+                    view.clone().into_any_element()
+                });
+                let summary = cx.debug_bounds("site-summary").unwrap();
+                assert_eq!(summary.size.height, px(banner));
+                assert_eq!(summary.top(), px(156.));
+                assert_eq!(
+                    cx.debug_bounds("library-title").unwrap().size.height,
+                    px(68.)
+                );
+            }
         }
-        assert!(
-            subtitle.top() >= title.bottom() && subtitle.size.height < px(100.),
-            "Overlapping or vertical metadata count={count} snapshots={snapshots}: {subtitle:?}"
-        );
     }
 }
 
@@ -186,9 +191,7 @@ fn snapshot_read_waits_on_failure_and_cannot_finish_a_newer_activity(cx: &mut Te
     let executor = cx.executor();
     executor.allow_parking();
     for superseded in [false, true] {
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            Manager::with_preferences(window, cx, WindowAppearance::Dark, Preferences::default())
-        });
+        let (view, cx) = cx.add_window_view(library_fixture);
         view.update(cx, |this, cx| {
             let nonexistent = std::env::temp_dir().join(format!("{}.save", uuid::Uuid::new_v4()));
             this.select(nonexistent, cx);
@@ -224,6 +227,7 @@ fn snapshot_read_waits_on_failure_and_cannot_finish_a_newer_activity(cx: &mut Te
     }
 }
 
+#[cfg(target_os = "linux")]
 #[gpui::test]
 fn portable_folder_dialog_renders_navigates_and_cancels_without_portal(cx: &mut TestAppContext) {
     use gpui::{IntoElement, point, px, size};
@@ -242,7 +246,15 @@ fn portable_folder_dialog_renders_navigates_and_cancels_without_portal(cx: &mut 
     let target = slot.clone();
     let (_root, cx) = cx.add_window_view(|window, cx| {
         let view = cx.new(|cx| {
-            Manager::with_preferences(window, cx, WindowAppearance::Dark, Preferences::default())
+            let mut manager = Manager::with_preferences(
+                window,
+                cx,
+                WindowAppearance::Dark,
+                Preferences::default(),
+            );
+            manager.applied_caption =
+                Some(manager.preferences.appearance.dark(window.appearance()));
+            manager
         });
         *target.borrow_mut() = Some(view.clone());
         noryx_ui::catalog::Root::new(view, window, cx)
@@ -291,9 +303,7 @@ fn legacy_read_offers_conversion_without_entering_editor_and_back_clears_it(
     std::fs::write(&file, b"CSIM:\xc0").unwrap();
     let executor = cx.executor();
     executor.allow_parking();
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        Manager::with_preferences(window, cx, WindowAppearance::Dark, Preferences::default())
-    });
+    let (view, cx) = cx.add_window_view(library_fixture);
     view.update(cx, |this, cx| {
         this.discovery.game = Some(root.clone());
         this.select(file.clone(), cx);
@@ -330,9 +340,7 @@ fn successful_read_selects_only_after_completion_and_defaults_to_general(cx: &mu
     std::fs::write(&file, crate::editor::tests::fixture(b"CSIMD")).unwrap();
     let executor = cx.executor();
     executor.allow_parking();
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        Manager::with_preferences(window, cx, WindowAppearance::Dark, Preferences::default())
-    });
+    let (view, cx) = cx.add_window_view(library_fixture);
     view.update(cx, |this, cx| {
         this.preferences.avatars = false;
         this.editor.section = editor_ui::Section::Mods;

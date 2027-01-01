@@ -2,13 +2,60 @@ use super::*;
 use crate::library;
 
 impl Manager {
+    pub(super) fn error_panel(
+        &self,
+        title: &'static str,
+        message: &str,
+        hint: &str,
+        cx: &Context<Self>,
+    ) -> Div {
+        let full = format!(
+            "Uptime Tools v{} · {title}\n{message}",
+            env!("CARGO_PKG_VERSION")
+        );
+        let mut detail = message.chars().take(480).collect::<String>();
+        if detail.len() < message.len() {
+            detail.push('…');
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_w_0()
+            .debug_selector(|| "error-panel".into())
+            .child(
+                noryx_ui::catalog::controls::alert::Alert::error("action-error", detail)
+                    .title(title),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(self.ui.meta(hint.to_owned()).flex_1().min_w_0())
+                    .child(
+                        self.ui
+                            .button("copy-error", "Copy details", false, true)
+                            .flex_none()
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(full.clone()))
+                            })),
+                    ),
+            )
+    }
+
     fn snapshot_header(&self) -> Div {
         let ui = self.ui;
         let entry = self
             .selected_save
             .as_ref()
             .and_then(|path| self.discovery.saves.iter().find(|e| &e.path == path));
-        let mut header = ui.island().px_5().py_4().flex_shrink_0();
+        let mut header = ui.page_title(
+            "Mods",
+            entry
+                .map(|e| format!("Snapshot · {} · {}", e.thread_name, save_name(e)))
+                .unwrap_or_else(|| "Selected snapshot".to_owned()),
+        );
         if let Some(entry) = entry {
             let cash = self
                 .loaded
@@ -18,48 +65,31 @@ impl Manager {
                 .map(|value| value / 100_000_000.)
                 .or(entry.cash);
             header = header
+                .when(self.viewport_width >= 1360., |row| {
+                    row.child(
+                        ui.meta(format!("{} · {}", entry.scenario, entry.site))
+                            .truncate(),
+                    )
+                })
                 .child(
-                    ui.meta(format!("SAVEGAME MODS  /  {}", entry.thread_name))
-                        .text_size(px(noryx_ui::FONT_SMALL)),
+                    ui.meta(
+                        entry
+                            .day
+                            .map(|day| format!("Day {day}"))
+                            .unwrap_or_default(),
+                    ),
                 )
+                .child(ui.label(money(cash), TEXT, noryx_ui::FONT_META))
                 .child(
-                    div()
-                        .mt_2()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_4()
-                        .child(
-                            ui.label(save_name(entry), TEXT, 20.)
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .child(
-                            ui.snapshot_badge(
-                                library::snapshot_kind(entry),
-                                self.loaded
-                                    .as_ref()
-                                    .and_then(library::modded_marker)
-                                    .or(entry.modded),
-                                self.mod_status_pending.contains(&entry.path),
-                            ),
-                        ),
-                )
-                .child(
-                    div()
-                        .mt_2()
-                        .flex()
-                        .gap_4()
-                        .items_center()
-                        .child(ui.meta(entry.scenario.clone()))
-                        .child(ui.meta(format!("Map: {}", entry.site)))
-                        .child(ui.meta(format!("Day {}", entry.day.unwrap_or(1))))
-                        .child(ui.label(money(cash), TEXT, noryx_ui::FONT_META)),
+                    ui.snapshot_badge(
+                        library::snapshot_kind(entry),
+                        self.loaded
+                            .as_ref()
+                            .and_then(library::modded_marker)
+                            .or(entry.modded),
+                        self.mod_status_pending.contains(&entry.path),
+                    ),
                 );
-        } else {
-            header = header.child(ui.heading(
-                "Savegame mods",
-                "Choose a run and a save snapshot to manage its mod registrations.",
-            ));
         }
         header
     }
@@ -69,8 +99,8 @@ impl Manager {
         let changed = self.editor_ready();
         ui.island()
             .debug_selector(|| "editor-shared-footer".into())
-            .px_5()
-            .py_3()
+            .px_4()
+            .py_2()
             .flex_shrink_0()
             .when_some(self.dependency_conflict(), |footer, reason| {
                 footer.child(
@@ -86,10 +116,13 @@ impl Manager {
             })
             .when(self.error, |footer| {
                 footer.child(
-                    ui.label(self.status.clone(), 0xF59290, noryx_ui::FONT_SMALL)
-                        .max_h(px(48.))
-                        .overflow_hidden()
-                        .mb_3(),
+                    self.error_panel(
+                        "Snapshot changes need attention",
+                        &self.status,
+                        "Your original snapshot is unchanged.",
+                        cx,
+                    )
+                    .mb_2(),
                 )
             })
             .child(
@@ -98,103 +131,67 @@ impl Manager {
                     .items_center()
                     .gap_3()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                ui.label(
-                                    format!(
-                                        "{} fields  ·  {} additions  ·  {} removals",
-                                        self.editor_change_labels().len(),
-                                        self.additions.len(),
-                                        self.removals.len()
-                                    ),
-                                    TEXT,
-                                    noryx_ui::FONT_META,
+                        svg()
+                            .path("shield.svg")
+                            .size(px(16.))
+                            .text_color(ui.rgb(ACCENT_TEXT)),
+                    )
+                    .child(
+                        ui.label(
+                            if self.has_pending_fields() {
+                                "Confirm or reset open field edits before reviewing".to_string()
+                            } else if self.plan.is_some() {
+                                "Changes reviewed · Save a new snapshot with backup".to_string()
+                            } else if changed {
+                                format!(
+                                    "{} fields · {} additions · {} removals · Original protected",
+                                    self.editor_change_labels().len(),
+                                    self.additions.len(),
+                                    self.removals.len()
                                 )
-                                .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(
-                                ui.meta(if self.editor.beta.pending() {
-                                    "Confirm or reset open field edits before reviewing"
-                                } else if self.plan.is_some() {
-                                    "All changes reviewed · original preserved"
-                                } else {
-                                    "All editor pages · new snapshot + verified backup"
-                                })
-                                .mt_1()
-                                .text_size(px(noryx_ui::FONT_SMALL)),
-                            ),
-                    )
-                    .child(
-                        ui.button(
-                            "review-changes",
-                            if self.is_busy() {
-                                "Working…"
                             } else {
-                                "Review changes"
+                                "No changes · Original protected".to_string()
                             },
-                            false,
-                            !self.is_busy() && changed,
+                            TEXT,
+                            13.,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.preview(cx))),
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
                     )
-                    .child(
-                        ui.button(
-                            "create-variant",
-                            "Save snapshot",
-                            true,
-                            !self.is_busy() && changed && self.plan.is_some(),
+                    .when(self.plan.is_none(), |row| {
+                        row.child(
+                            ui.icon_button(
+                                "review-changes",
+                                noryx_ui::icons::IconName::CheckList,
+                                if self.is_busy() {
+                                    "Working…"
+                                } else {
+                                    "Review changes"
+                                },
+                                true,
+                                !self.is_busy() && changed,
+                            )
+                            .debug_selector(|| "review-changes".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.request_review(cx))),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.save_variant(cx))),
-                    ),
+                    })
+                    .when(self.plan.is_some(), |row| {
+                        row.child(
+                            ui.icon_button(
+                                "create-variant",
+                                noryx_ui::icons::IconName::FloppyDisk,
+                                "Save snapshot",
+                                true,
+                                !self.is_busy() && changed,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.save_variant(cx))),
+                        )
+                    }),
             )
     }
 }
 impl Manager {
-    pub(super) fn top_menu(&self, window: &Window, cx: &Context<Self>) -> Div {
-        let ui = self.ui;
-        let mut navigation = div()
-            .min_w_0()
-            .flex_shrink_0()
-            .flex()
-            .h_full()
-            .items_center()
-            .gap_1();
-        for &page in Page::tabs() {
-            if !page.visible() {
-                continue;
-            }
-            let (id, label, icon) = page.navigation();
-            let item = if layout::compact_navigation(window) {
-                ui.navigation_icon(id, icon, self.page == page)
-            } else {
-                ui.navigation_item(id, label, icon, self.page == page)
-            };
-            navigation =
-                navigation.child(item.debug_selector(move || id.into()).on_click(
-                    cx.listener(move |this, _, window, cx| this.navigate(page, window, cx)),
-                ));
-        }
-        div()
-            .h(px(HEADER_HEIGHT))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(self.header_brand(window))
-            .child(navigation)
-            .children(self.header_update(window, cx))
-            .child(div().flex_1().h_full())
-            .child(
-                div()
-                    .h_full()
-                    .flex_shrink_0()
-                    .debug_selector(|| "tools-window-controls".into())
-                    .child(self.window_controls(window.is_maximized(), cx)),
-            )
-    }
-
     fn selection_placeholder(&self, cx: &Context<Self>) -> Div {
         let ui = self.ui;
         if self.error
@@ -243,7 +240,7 @@ impl Manager {
             .gap_3()
             .child(
                 svg()
-                    .path("mods.svg")
+                    .path("noryx-icons/folder-open.svg")
                     .size(px(32.))
                     .text_color(ui.color(MUTED)),
             )
@@ -262,14 +259,18 @@ impl Manager {
             .child(ui.meta(if self.selected_run.is_some() {
                 "Select a snapshot to open its settings."
             } else {
-                "Select a savegame to view its snapshots."
+                "Select a save on the left to browse snapshots."
             }))
             .when(self.error, |this| {
                 this.child(
-                    ui.label(self.status.clone(), 0xF59290, FONT_META)
-                        .max_w(px(680.))
-                        .px_4()
-                        .mt_3(),
+                    self.error_panel(
+                        "Could not open snapshot",
+                        &self.status,
+                        "Check the selected snapshot or refresh the savegame list.",
+                        cx,
+                    )
+                    .max_w(px(680.))
+                    .mt_3(),
                 )
             })
             .when(
@@ -302,7 +303,22 @@ impl Manager {
             .h_full()
             .child(self.savegame_sidebar(cx));
         if self.selected_save.is_none() || self.loaded.is_none() {
-            return workspace.child(self.selection_placeholder(cx));
+            if self.library_page == layout::LibraryPage::Snapshots
+                && self.selected_run.is_some()
+                && !self.error
+            {
+                return workspace.child(self.snapshots_panel(cx));
+            }
+            return workspace.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(ui.page_title("Snapshots", "Savegame library"))
+                    .child(self.selection_placeholder(cx)),
+            );
         }
         let content = if self.editor.section != editor_ui::Section::Mods {
             self.editor_content(cx)
@@ -314,50 +330,61 @@ impl Manager {
                 .flex()
                 .flex_col()
                 .gap_2()
+                .child(self.snapshot_header())
                 .child(
                     div()
                         .flex()
-                        .items_center()
                         .gap_2()
-                        .child(div().flex_1().min_w_0().child(self.snapshot_header()))
-                        .child(self.refresh_mod_button("editor-refresh-mods", cx)),
-                )
-                .child(
-                    ui.island()
-                        .p_4()
-                        .flex()
-                        .gap_4()
                         .flex_1()
                         .min_h_0()
-                        .child(self.installed_cards(cx))
-                        .child(self.registered_cards(cx)),
+                        .child(
+                            ui.island()
+                                .flex_1()
+                                .flex()
+                                .min_w_0()
+                                .px_5()
+                                .py_4()
+                                .child(self.installed_cards(cx)),
+                        )
+                        .child(
+                            ui.island()
+                                .flex_1()
+                                .flex()
+                                .min_w_0()
+                                .px_5()
+                                .py_4()
+                                .child(self.registered_cards(cx)),
+                        ),
                 )
         };
-        workspace.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(content)
-                .child(self.changes_footer(cx)),
-        )
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .gap_2()
+            .child(workspace.min_h_0().child(content))
+            .child(self.changes_footer(cx))
     }
 }
 
 impl Manager {
-    pub(super) fn workspace_page(&self, page: Page, cx: &Context<Self>) -> Div {
+    pub(super) fn workspace_page(&self, page: Page, window: &Window, cx: &Context<Self>) -> Div {
         match page {
+            Page::Home => self.dashboard(window, cx),
+            Page::ModManager if self.planner.editor_loading => self.rack_loading(),
             Page::ModManager => self.mod_manager_page(cx),
-            Page::Explorer => self.explorer_page(cx),
+            Page::Explorer => self.explorer_page(window, cx),
+            Page::Rack => self.rack_page(window, cx),
             Page::Settings => self.settings_page(cx),
             Page::Sandbox => self.creator_page(cx),
             Page::Scenarios => self.scenario_page(cx),
             Page::Diagnostics => self.diagnostics_page(cx),
-            Page::Updates => self.update_page(cx),
+            Page::Updates => div()
+                .flex()
+                .size_full()
+                .gap_2()
+                .child(self.settings_sidebar(cx))
+                .child(self.update_page(cx)),
         }
     }
 }

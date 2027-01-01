@@ -3,7 +3,7 @@ use crate::*;
 use gpui::{prelude::*, *};
 
 pub const STATUS_ITEM_HEIGHT: f32 = 24.;
-pub const STATUS_BAR_HEIGHT: f32 = STATUS_ITEM_HEIGHT + 8.;
+pub const STATUS_BAR_HEIGHT: f32 = STATUS_ITEM_HEIGHT + 16.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StatusTone {
@@ -23,16 +23,24 @@ impl StatusTone {
     }
 }
 impl Theme {
+    pub fn status_text(&self, title: impl Into<SharedString>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .h(px(STATUS_ITEM_HEIGHT))
+            .line_height(px(16.2))
+            .font_weight(FontWeight::NORMAL)
+            .child(self.label(title, MUTED, FONT_SMALL))
+    }
     pub fn status_bar(&self) -> Div {
         div()
             .h(px(STATUS_BAR_HEIGHT))
             .w_full()
             .flex_shrink_0()
-            .px_2()
-            .pb_2()
+            .px_3()
             .flex()
             .items_center()
-            .gap_2()
+            .gap_4()
     }
     pub fn status_group(&self) -> Div {
         div()
@@ -40,7 +48,7 @@ impl Theme {
             .min_w_0()
             .flex()
             .items_center()
-            .gap_2()
+            .gap_4()
     }
     fn status_colors(&self, tone: Option<StatusTone>) -> (Hsla, Hsla) {
         tone.map_or((self.rgb(BG), self.color(MUTED)), |tone| {
