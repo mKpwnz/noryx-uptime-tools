@@ -764,6 +764,8 @@ mod tests {
                     assert_eq!(shape, [a[0], a[1], b[0], b[1], a[3], a[2], b[3], b[2]]);
                     if angle.abs() <= 45 {
                         assert_eq!(frame.project(camera, (1280, 920), size), faces[0]);
+                    } else if angle.abs() >= 135 {
+                        assert_eq!(frame.project(camera, (1280, 920), size), faces[1]);
                     }
                     assert!(band(&faces, size, 2).is_none());
                     if size == 42 {
@@ -782,10 +784,10 @@ mod tests {
     }
     use crate::explorer::studio::Camera;
     #[test]
-    fn projection_picks_actual_units_after_orbit_and_rejects_rear() {
+    fn projection_picks_the_same_units_from_both_rail_faces() {
         let frame = RackGeometry::fixture();
         let bounds = Bounds::new(point(px(45.), px(48.)), size(px(1040.), px(780.)));
-        for yaw in [0., -0.31, 0.68] {
+        for yaw in [0., -0.31, 0.68, std::f32::consts::PI, 2.85, -2.85] {
             let camera = Camera {
                 yaw,
                 pitch: 0.21,
@@ -807,10 +809,5 @@ mod tests {
             assert_eq!(section[0], rows[41][0]);
             assert_eq!(section[3], rows[38][3]);
         }
-        let rear = Camera {
-            yaw: std::f32::consts::PI,
-            ..Camera::default()
-        };
-        assert!(frame.project(rear, (1040, 780), 42).is_empty());
     }
 }

@@ -233,7 +233,7 @@ jobs:
             matrix:
                 architecture: ${{ fromJSON(inputs.platform == 'macos-arm64' && '["arm64"]' || inputs.platform == 'macos-x64' && '["x64"]' || '["arm64","x64"]') }}
         runs-on: [self-hosted, macOS, X64, mk-runner]
-        timeout-minutes: 35
+        timeout-minutes: 60
         env:
             DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
             CARGO_BUILD_JOBS: 3

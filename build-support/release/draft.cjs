@@ -4,6 +4,8 @@ const crypto = require('node:crypto');
 const {versionFromCargo, releasePullRequest, checkTag, ensureTag} = require('./metadata.cjs');
 
 const {LEGACY, filesFor, noticesFor, licensesFile} = require('./files.cjs');
+const LEGACY_LIMIT = 32 * 1024 * 1024;
+const UPDATE_LIMIT = 128 * 1024 * 1024;
 const MAC_NOTICE = '> **EXPERIMENTAL: macOS Apple Silicon (ARM64) and Intel (x64).** Both require macOS 14+ and a Metal GPU. Not notarized; native GUI/game integration remains unverified. Manual updates only.';
 
 function renderNotes(body, version, repo) {
@@ -46,8 +48,8 @@ function readAssets(directory, version) {
         const filename = path.join(directory, name);
         const stat = fs.lstatSync(filename);
         if (!stat.isFile() || stat.size < 512 || stat.size > 256 * 1024 * 1024) throw new Error(`Invalid artifact: ${name}`);
-        if ([files.windows, files.linux].includes(name) && stat.size > 32 * 1024 * 1024) {
-            throw new Error(`Legacy HTTP/2 update compatibility requires a package below 32 MiB: ${name}`);
+        if ([files.windows, files.linux].includes(name) && stat.size > UPDATE_LIMIT) {
+            throw new Error(`Package exceeds the 128 MiB updater limit: ${name}`);
         }
         const data = fs.readFileSync(filename);
         const valid = name.endsWith('.dmg') ? data.subarray(-512, -508).toString() === 'koly' :
@@ -66,7 +68,9 @@ function readAssets(directory, version) {
         sections.push(`\n========== ${platform} ==========\n${text}`);
     }
     for (const [platform, name] of Object.entries(LEGACY)) {
-        result.push(asset(name, result.find(a => a.name === files[platform]).data, true));
+        // Pre-0.1.4 clients can truncate larger downloads on HTTP/2.
+        const canonical = result.find(a => a.name === files[platform]);
+        if (canonical.size <= LEGACY_LIMIT) result.push(asset(name, canonical.data, true));
     }
     result.push(asset(licensesFile(version), Buffer.from(sections.join('\n'))));
     return result;

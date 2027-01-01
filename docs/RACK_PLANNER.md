@@ -1,4 +1,6 @@
-# Rack Studio · v0.2.0-rc1 local preview
+# Rack Studio · v0.2.0
+
+**Rack designs include only the components and their mounting positions. No cabling is saved, shared or installed.** After placement, connect power and network cables yourself in Uptime.
 
 ## Projects
 
@@ -14,7 +16,7 @@ Different racks can be saved from separate windows. If the same rack was changed
 
 ## Designer
 
-The first time you open a designer, choose a view and whether to show device labels. **Live 3D** is the suggested starting view for new users. **Later** keeps the suggestion for this session. **Save defaults** applies your choices and uses them when opening racks.
+The first time you open a designer, choose a view and whether to show device labels. **Live 3D** is the default for new profiles. It shows the 3D rack beside the mounting plan. **Later** keeps the suggestion for this session. **Save defaults** applies your choices and uses them when opening racks.
 
 Choose **Layout** to edit in 2D, **Live 3D** to see a preview beside the layout, **3D Design** to place devices in 3D or **3D only** to inspect the assembly. Toggle **Labels** below the layout and in the 3D camera bar independently. Adjacent members of a group share one label with the group number, device count and total height. Groups with gaps keep individual labels and leave the intervening units visible. These choices apply to the current window. Save starting preferences with **Edit defaults…** in the view selector or under **Settings → Rack Studio**.
 
@@ -28,13 +30,15 @@ Each design represents one rack. The first design starts at 42U. The top bar sho
 
 | Preset | Height | Fixed hardware |
 | --- | ---: | --- |
-| Campus · Uplink | 42U | MPO-P6 at U42 |
-| Campus · Gateway | 12U | MPO-P6 at U12 |
+| Campus · Uplink | 42U | MPO-P6 at U42 (Uptime 0.2.2+) |
+| Campus · Gateway | 12U | MPO-P6 at U12 (Uptime 0.2.2+) |
 | Small DC · Uplink | 42U | 4×25G EDD at U42 |
 | Garage · Wall | 4U | 1×1G ONT at U4 |
 | Basement · Wall | 4U | 2×1G ONT at U4 |
 
 ## MPO panels
+
+**Requires Uptime 0.2.2 or later.** The game patch adds the MPO-P6, MPO-T6 and associated cassettes. On Uptime 0.2.1, [exclude these components before placement](https://noryx.mkpwnz.de/tools/placement#check-mpo-compatibility). The saved design stays intact.
 
 **MPO-T6** has a bank of ten MPO ports on the left and five cassette bays. Every unoccupied bay has a blank plate. Select the panel to toggle bays 1–5 or use **Fill** and **Clear**. Each 16F cassette enables its corresponding pair of MPO ports and adds eight LC duplex ports. Bays 1 and 5, for example, enable MPO ports 1–2 and 9–10. Both the front and 3D view reflect the selected bays.
 
@@ -68,11 +72,11 @@ Rack Utilities can report cable clearance warnings for shallow guides. Tools sho
 
 ## Inspect the rack
 
-**Sides** toggles the cabinet panels in the viewer. Labels and selected devices remain visible from the side and rear. Return to the front to place or drag devices. **Done** clears a manual selection.
+**Sides** toggles the cabinet panels in the viewer. Labels and selected devices remain visible from the side and rear. In **3D Design**, face either set of rails to place or drag devices. **Done** clears a manual selection.
 
 **Layout** puts the catalog beside the mounting plan. **Live 3D** adds a preview on the left. The hardware catalog fills the remaining width. Choose **Sides** and **Labels** in the top 3D controls. **Replace** opens the same catalog filtered by device height. **3D only** hides the catalog and mounting plan. Drag to orbit, hold Shift and drag to pan, and scroll to zoom. **Front**, **Rear**, **Studio** and **Fit** provide fixed views and framing. Switch to **3D Design** to edit directly in the model.
 
-In **3D Design**, face the rack from the front or a slight angle. Drag hardware from the catalog onto the rails, or choose it and click a free unit. The hologram uses the device model and cassette configuration at the proposed position. Green means the full device fits. Red means it cannot be placed there. Blue highlights an installed device. A rail-aligned volume remains available when the model cannot be shown. The hologram is temporary and never appears in exports or saved designs. Drag an installed device to move it, or right-click it to edit its name, change supported settings or delete it. **Undo** and the layout share the same design. Drag with the middle mouse button to orbit while editing. Return to **Front** if the rails are hidden.
+In **3D Design**, select **Front** or **Rear** to edit the same rack units from either side. Looking at the rear does not create a second mounting layer. Drag hardware from the catalog onto the rails, or choose it and click a free unit. The hologram uses the device model and cassette configuration at the proposed position. Green means the full device fits. Red means it cannot be placed there. Blue highlights an installed device. A rail-aligned volume remains available when the model cannot be shown. The hologram is temporary and never appears in exports or saved designs. Drag an installed device to move it, or right-click it to edit its name, change supported settings or delete it. **Undo** and the layout share the same design. Drag with the middle mouse button to orbit while editing. Return to **Front** or **Rear** if the rails are hidden.
 
 Rack Studio shows the connection side of servers and SIEM appliances in the catalog, layout, 3D view and export. The vertical cable channels on standing racks face the switch ports and the backs of servers. The 3D designer, placement preview and exports use the same housing orientation. Rack Studio uses PSU socket markers where available and otherwise uses the mounting geometry and native model convention. In 3D the centre of a 1U face aligns with the printed number. A larger face is centred between the first and last numbers it covers.
 
@@ -135,9 +139,9 @@ If a previous library exists, **Copy my previous designs into a new library** st
 - The import preview lists Uptime versions and required mod IDs, versions and Workshop IDs where available, including catalog dependencies. It highlights missing or different local versions. Older files may have no recorded Uptime version. Importing never installs or activates mods. Export older designs through Tools to include the catalog version.
 - **Show files** opens the library location. Windows-reserved names and filename characters are adjusted on disk. Names inside Tools keep their original spelling.
 
-For a full backup, close Tools and copy the entire library, including the index. The index tracks the active design and Trash. Manage names and folders through Tools. Moving or editing managed files in Explorer can block saves. Restore a missing file from your backup before reopening. RC1 writes the index and portable files in the NXRS v3 binary format with Zstandard compression and a SHA-256 integrity check. They contain no models or textures. This detects accidental damage. Anyone with access to the files can still decode them.
+For a full backup, close Tools and copy the entire library, including the index. The index tracks the active design and Trash. Manage names and folders through Tools. Moving or editing managed files in Explorer can block saves. Restore a missing file from your backup before reopening. Uptime Tools 0.2.0 writes the index and portable files in the NXRS v3 binary format with Zstandard compression and a SHA-256 integrity check. They contain no models or textures. This detects accidental damage. Anyone with access to the files can still decode them.
 
-**Before opening older libraries with RC1**, keep a copy for rollback. Tools reads the previous JSON and NXRS v2 formats and writes binary on the next save, including automatic Trash expiry. Older builds cannot open the converted library. Imported standalone files remain untouched. Preferences and the library location pointer remain separate JSON files.
+**Before opening older libraries with 0.2.0**, keep a copy for rollback. Tools reads the previous JSON and NXRS v2 formats and writes binary on the next save, including automatic Trash expiry. Older builds cannot open the converted library. Imported standalone files remain untouched. Preferences and the library location pointer remain separate JSON files.
 
 ## Sources and storage
 

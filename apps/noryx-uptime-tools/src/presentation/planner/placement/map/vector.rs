@@ -366,6 +366,88 @@ mod tests {
     use super::{Crop, FloorMap, Glyph, Projection, Result, SELECTED, XY, point, usvg};
 
     #[test]
+    fn campus_example_fits_and_shows_all_rack_states() -> Result<()> {
+        use super::super::{BLOCKED, EMPTY, FREE, campus_example, color};
+        let scene = campus_example()?;
+        let map = scene.floor.as_ref().unwrap();
+        assert_eq!(map.camera.level, 0);
+        let viewport = point(1164., 764.);
+        let projection = Projection::new(map, viewport);
+        assert!(projection.origin.x >= 11.9 && projection.origin.y >= 51.9);
+        let far = projection.origin + projection.extent;
+        assert!(far.x <= viewport.x - 11.9 && far.y <= viewport.y - 51.9);
+        let mut counts = std::collections::BTreeMap::new();
+        let mut zones = std::collections::BTreeSet::new();
+        for anchor in map.plan.anchors() {
+            let target = scene
+                .targets
+                .iter()
+                .find(|t| t.anchor == Some(&anchor.svg_id));
+            let tone = color(target, &scene.chosen);
+            *counts.entry(tone).or_insert(0_u32) += 1;
+            if tone == SELECTED {
+                zones.insert(anchor.az_id);
+            }
+            let (origin, size) = projection.rect(anchor);
+            assert!(origin.x >= 0. && origin.y >= 0.);
+            assert!(origin.x + size.x <= viewport.x && origin.y + size.y <= viewport.y);
+        }
+        assert_eq!(zones, [1, 2, 3].into());
+        assert_eq!(
+            (counts[&FREE], counts[&BLOCKED], counts[&SELECTED]),
+            (63, 27, 6)
+        );
+        assert!(counts[&EMPTY] > 0);
+        if std::env::var_os("NORYX_EXPORT_CAMPUS_EXAMPLE").is_some() {
+            export_campus_example(map, &scene)?;
+        }
+        Ok(())
+    }
+
+    // Render the verified vector plan and its real marker sprites without a desktop session.
+    fn export_campus_example(map: &FloorMap, scene: &super::super::State) -> Result<()> {
+        use super::super::color;
+        let width = 1788;
+        let height = 1688;
+        let p = Projection::new(map, point(width as f32 + 24., height as f32 + 104.));
+        let mut pixels = tiny_skia::Pixmap::new(width, height).unwrap();
+        pixels.fill(tiny_skia::Color::from_rgba8(18, 18, 20, 255));
+        let size = map.art.tree.size();
+        let scale = tiny_skia::Transform::from_scale(
+            width as f32 / size.width(),
+            height as f32 / size.height(),
+        );
+        resvg::render(&map.art.tree, scale, &mut pixels.as_mut());
+        for a in map.plan.anchors() {
+            let target = scene.targets.iter().find(|t| t.anchor == Some(&a.svg_id));
+            let (origin, extent) = p.rect(a);
+            let xy = origin - p.origin;
+            let tone = color(target, &scene.chosen);
+            let sprite = Glyph::new(a, map.facing(a), extent, tone, false).draw();
+            pixels.draw_pixmap(
+                xy.x.round() as i32,
+                xy.y.round() as i32,
+                sprite.as_ref(),
+                &tiny_skia::PixmapPaint::default(),
+                tiny_skia::Transform::identity(),
+                None,
+            );
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../review/campus-example.png");
+        let file = std::fs::File::create_new(path)?;
+        image::write_buffer_with_format(
+            &mut std::io::BufWriter::new(file),
+            pixels.data(),
+            width,
+            height,
+            image::ExtendedColorType::Rgba8,
+            image::ImageFormat::Png,
+        )?;
+        Ok(())
+    }
+
+    #[test]
     fn thin_lines_are_redrawn_at_physical_resolution() -> Result<()> {
         // This 1/8-unit line would disappear at fit. At 4x zoom and 2x DPI
         // it must resolve to one crisp white pixel even after panning.

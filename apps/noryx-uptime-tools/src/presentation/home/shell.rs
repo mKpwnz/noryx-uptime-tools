@@ -72,6 +72,26 @@ impl Manager {
             row = row
                 .child(tabs)
                 .child(div().flex_1().h_full())
+                .child(tip(
+                    "find-command-tip",
+                    "Find command · Ctrl+K",
+                    ui.navigation_surface(
+                        "find-command",
+                        if width >= 1366. { "Find command" } else { "" },
+                        "noryx-icons/search-01.svg",
+                        self.home.overlay.is_some(),
+                        BG,
+                    )
+                    .flex_none()
+                    .when(width < 1366., |button| {
+                        button.w(px(34.)).px_0().justify_center()
+                    })
+                    .when(width >= 1366., |button| {
+                        button.child(ui.meta("Ctrl+K").ml_2())
+                    })
+                    .debug_selector(|| "find-command".into())
+                    .on_click(cx.listener(|v, _, w, cx| v.show_overlay(Overlay::Find, w, cx))),
+                ))
                 .child(self.source_updates(window, cx))
                 .child(tip(
                     "settings-tip",
@@ -108,6 +128,8 @@ impl Manager {
         self.sources_open = false;
         self.select.dismiss = true;
         self.home.overlay = Some(overlay);
+        self.home.command_index = 0;
+        self.home.command_scroll.scroll_to_item(0);
 
         self.home
             .command
@@ -133,24 +155,40 @@ impl Manager {
         } else if self.home.overlay.is_some() {
             if key.key == "escape" {
                 self.close_overlay(window, cx);
-            } else if key.key == "enter"
-                && let Some((page, _)) = self.commands(cx).first().cloned()
-            {
-                self.close_overlay(window, cx);
-                self.navigate(page, window, cx);
+            } else if matches!(key.key.as_str(), "up" | "down") {
+                let count = self.commands(cx).len();
+                if count > 0 {
+                    let step = if key.key == "up" { count - 1 } else { 1 };
+                    self.home.command_index = (self.home.command_index + step) % count;
+                    self.home
+                        .command_scroll
+                        .scroll_to_item(self.home.command_index);
+                    cx.notify();
+                }
+            } else if key.key == "enter" {
+                if let Some((page, _)) = self.commands(cx).get(self.home.command_index) {
+                    self.close_overlay(window, cx);
+                    self.navigate(*page, window, cx);
+                }
+            } else {
+                // GPUI forwards unhandled keystrokes to the focused text input.
+                return;
             }
             cx.stop_propagation();
         } else {
             self.rack_shortcut(event, window, cx);
         }
     }
-    pub(super) fn commands(&self, cx: &Context<Self>) -> Vec<(Page, String)> {
-        let query = self.home.command.read(cx).value().trim().to_lowercase();
+    fn command_pages() -> impl Iterator<Item = Page> {
         Page::tabs()
             .iter()
             .copied()
             .chain([Page::Sandbox, Page::Settings, Page::Updates])
             .filter(|p| p.visible())
+    }
+    pub(super) fn commands(&self, cx: &gpui::App) -> Vec<(Page, String)> {
+        let query = self.home.command.read(cx).value().trim().to_lowercase();
+        Self::command_pages()
             .map(|p| (p, p.navigation().1.to_owned()))
             .filter(|(_, name)| name.to_lowercase().contains(&query))
             .collect()
@@ -159,43 +197,80 @@ impl Manager {
         self.home.overlay?;
         let ui = self.ui;
         let commands = self.commands(cx);
-        let mut panel = ui
-            .island()
+        let panel = div()
             .id("shell-popup")
+            .debug_selector(|| "command-panel".into())
+            .border_1()
+            .border_color(ui.rgb(BORDER))
+            .shadow_lg()
             .occlude()
-            .w(px(480.))
-            .p_3()
+            .relative()
+            .w_full()
+            .max_w(px(640.))
+            .max_h_full()
+            .rounded(px(12.))
+            .bg(ui.rgb(SIDEBAR))
+            .px_3()
+            .pb_3()
+            .pt(px(6.))
             .flex()
             .flex_col()
-            .gap_1()
             .on_mouse_down_out(cx.listener(|v, _, window, cx| v.close_overlay(window, cx)))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .flex_none()
+                    .h(px(48.))
                     .child(
-                        ui.label("Find command", TEXT, FONT_TITLE)
+                        ui.label("Find command", TEXT, 18.)
                             .font_weight(FontWeight::SEMIBOLD),
                     )
+                    .child(div().flex_1())
+                    .child(ui.meta("↑ ↓  Select     Enter  Open").mr_3())
                     .child(
                         ui.button("close-shell-popup", "Close", false, true)
                             .on_click(cx.listener(|v, _, w, cx| v.close_overlay(w, cx))),
                     ),
-            )
-            .child(self.home.command.clone())
+            );
+        let body = ui
+            .island()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_h_0()
+            .child(div().flex_none().child(self.home.command.clone()));
+        // Reserve the full list height so filtering never moves the input.
+        let mut results = div()
+            .id("command-results")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_h_0()
+            .h(px(Self::command_pages().count() as f32 * 38. - 4.))
+            .track_scroll(&self.home.command_scroll)
+            .overflow_y_scroll()
             .when(commands.is_empty(), |p| {
                 p.child(ui.meta("No matching commands.").p_3())
             });
-        for (page, name) in commands {
+        for (i, (page, name)) in commands.into_iter().enumerate() {
             let (_, _, icon) = page.navigation();
-            panel = panel.child(
-                ui.navigation_surface(("open-tool", page as usize), name, icon, false, BG)
-                    .w_full()
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        v.close_overlay(w, cx);
-                        v.navigate(page, w, cx);
-                    })),
+            results = results.child(
+                ui.navigation_surface(
+                    ("open-tool", page as usize),
+                    name,
+                    icon,
+                    i == self.home.command_index,
+                    BG,
+                )
+                .flex_none()
+                .w_full()
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    v.close_overlay(w, cx);
+                    v.navigate(page, w, cx);
+                })),
             );
         }
         Some(
@@ -204,17 +279,17 @@ impl Manager {
                 .inset_0()
                 .flex()
                 .justify_center()
-                .items_start()
-                .pt(px(82.))
+                .items_center()
+                .p_4()
                 .child(
                     div()
                         .id("shell-scrim")
                         .occlude()
                         .absolute()
                         .inset_0()
-                        .bg(rgba(0x00000077)),
+                        .bg(rgba(0x000000ad)),
                 )
-                .child(panel),
+                .child(panel.child(body.child(results))),
         )
     }
 }

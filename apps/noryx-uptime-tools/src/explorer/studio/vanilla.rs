@@ -709,7 +709,7 @@ impl Mesh {
             Preview::Render("rack_24u_half") => Self::rack(game, 24, false),
             Preview::Render("rack_42u_full") => Self::rack(game, 42, false),
             Preview::Render("rack_48u_full") => Self::rack(game, 48, false),
-            _ => Self::vanilla_quality(game, preview, false),
+            _ => Self::vanilla_quality(game, preview, true),
         }
     }
     pub(crate) fn installed(game: &Path, preview: Preview<'_>) -> bool {
@@ -748,6 +748,32 @@ impl Mesh {
         Ok(mesh)
     }
 }
+#[test]
+#[ignore = "Read installed Uptime models without creating any files"]
+fn gateway_materials_match_rack_quality() -> Result<()> {
+    let game = std::env::var("NORYX_TEST_GAME")?;
+    let game = Path::new(&game);
+    for id in [
+        "appliance_2x1g_2x10g",
+        "appliance_4x10g",
+        "appliance_2x10g_2x25g",
+        "appliance_4x100g",
+        "appliance_4x400g",
+    ] {
+        let preview = Preview::Render(id);
+        let mesh = Mesh::vanilla(game, preview)?;
+        let rack = Mesh::vanilla_quality(game, preview, true)?;
+        let maps = mesh.parts.iter().filter(|p| p.texture.is_some()).count();
+        eprintln!("{id}: {maps} textured surfaces");
+        let render = |mesh: &Mesh| mesh.render(Default::default(), false, (480, 300));
+        ensure!(
+            render(&mesh)? == render(&rack)?,
+            "Gateway materials differ for {id}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "Installed Uptime, synthetic in-memory previews only"]
 fn rack_sources() -> Result<()> {

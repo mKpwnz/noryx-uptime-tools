@@ -1,30 +1,23 @@
 # 🛠️ NORYX | Uptime Tools
 
-## ✨ Tools
+Design racks, inspect your hardware and edit Uptime savegames. Start with the [Uptime Tools handbook](https://noryx.mkpwnz.de/tools) or [download the latest version](https://github.com/mKpwnz/noryx-uptime-tools/releases/latest).
 
-- **Savegame editor** — edit a snapshot’s title, balance and hardware mods.
-- **New run** — pick a Vanilla or mod scenario and add optional content or standalone script mods.
-- **Mod Explorer** — search Vanilla and installed hardware, inspect specs and rotate supported game and mod models.
-- **Workloads** — follow customers to servers and check reserved CPU, RAM, disk and GPU resources.
-- **BETA editor pages** — service unlocks/settings, hardware and installed parts, network, customers and offline diagnostics.
-- **New sandbox** — choose your map, starting money, seed and EDD. Connection upgrades follow automatically.
+## 🗄️ Rack Studio
 
-Review all confirmed changes together, then save a separate snapshot with a verified backup. Your original stays untouched. Click a snapshot hash to copy it for support.
+Build a rack in Live 3D, compare finishes and save repeating sections as templates. Organize projects, share designs or export a labelled image. **Place in Save** lets you review the cost and install components in several compatible racks in a new snapshot.
 
-## 📥 Download
+**Racks include components and their positions only.** Connect power and network cables in Uptime after placement. MPO panels and cassettes require **Uptime 0.2.2 or later**.
 
-[GitHub Releases](https://github.com/mKpwnz/noryx-uptime-tools/releases) · [Guide & source](https://github.com/mKpwnz/noryx-uptime-tools)
+## 🎮 More tools
 
-**Windows x64** / **Linux x86-64 AppImage**. On Linux, enable **Executable as Program** once. Vulkan and X11/Wayland required. Requires glibc 2.43+. Native Linux game integration is unverified.
+- **Savegame editor** lets you change a title, balance or compatible hardware mods. Inspect installed parts, network settings, services, customers and workloads.
+- **New run** starts a Vanilla or mod scenario. Choose Sandbox to set your own map, starting money, seed and EDD.
+- **Mod Explorer** lets you rotate supported models, inspect ports and compare installed packs with the selected snapshot.
 
-**macOS Apple Silicon (ARM64) AND Intel (x64) are EXPERIMENTAL.** macOS 14+ and Metal required. Not notarized; desktop/game integration unverified. Startup/rendering may fail; manual updates only.
+## ⚠️ Before you start
 
-## ⚠️ Good to know
+Uptime Tools 0.2.0 supports Uptime 0.2.1 and 0.2.2 with matching native tools. Save edits and purchases create a separate modded snapshot, backup and receipt. Keep your backups and enable matching mods in Uptime. Only allow Lua scripts you trust.
 
-- **v0.1.12** supports Uptime 0.2.1 and 0.2.2 with matching native tools.
-- BETA diagnostics use snapshots. Only verified fields can be edited.
-- Edited copies and custom sandboxes are modded. Enable matching mods/versions in Uptime. In-use and required packs are protected.
-- Existing-run hardware packs do not replace scenarios or add customer types. MMR 16×400G remains unavailable.
-- Keep backups and verify the new snapshot in Uptime.
+Windows x64 requires DirectX. Linux x86-64 requires Vulkan and X11 or Wayland. Native Linux game integration is unverified. Both macOS builds are experimental and require macOS 14+ and Metal. They are not notarized. Update manually.
 
 Independent community project · MIT licensed.

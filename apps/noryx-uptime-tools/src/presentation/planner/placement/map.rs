@@ -331,19 +331,50 @@ impl FloorMap {
     }
 }
 
+// The synthetic Campus uses the same fit projection and status rules as a loaded save.
+#[cfg(any(test, all(windows, feature = "dev-build")))]
+fn campus_example() -> Result<State> {
+    let plan = crate::plan::rack::floor::lookup("small_campus")?;
+    let mut scene = State {
+        step: Step::Racks,
+        source: Some(PathBuf::from("synthetic")),
+        floor: Some(FloorMap::load(plan, "0.2.2")?),
+        ..Default::default()
+    };
+    for anchor in plan.anchors() {
+        let Some(slot) = anchor.floor_slot else {
+            continue;
+        };
+        let bay = slot % 64;
+        if !matches!(bay, 0..=11 | 16..=25 | 32..=37 | 48..=51) {
+            continue;
+        }
+        let occupied = matches!(bay, 0..=3 | 16..=18 | 32..=33);
+        let id = scene.targets.len() as u64 + 101;
+        if matches!(bay, 6 | 7) {
+            scene.chosen.insert(id);
+        }
+        scene.targets.push(Target {
+            id,
+            name: format!("Compute {}-{:02}", anchor.az_id, bay + 1),
+            az: anchor.az_id,
+            size: 42,
+            anchor: Some(&anchor.svg_id),
+            occupied: Some(if occupied { 24 } else { 0 }),
+            kept: Vec::new(),
+            matched: BTreeSet::new(),
+            blocked: occupied.then(|| "Rack already contains installed hardware.".into()),
+        });
+    }
+    Ok(scene)
+}
+
 impl Manager {
     #[cfg(all(windows, feature = "dev-build"))]
     pub(in crate::presentation) fn audit_floor(&mut self) -> Result<()> {
         self.planner.reset_pick();
         self.planner.stage = Stage::Placement;
-        let mut floor = FloorMap::load(crate::plan::rack::floor::lookup("small_campus")?, "0.2.2")?;
-        floor.camera.zoom(4, XY::default(), XY::default());
-        self.planner.placement = State {
-            step: Step::Racks,
-            source: Some(PathBuf::from("synthetic")),
-            floor: Some(floor),
-            ..Default::default()
-        };
+        self.planner.placement = campus_example()?;
         Ok(())
     }
     pub(super) fn floor_picker(&self, window: &Window, cx: &Context<Self>) -> Div {

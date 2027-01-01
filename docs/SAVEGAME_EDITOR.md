@@ -1,4 +1,4 @@
-# Savegame editor — v0.2.0-rc1
+# Savegame editor — v0.2.0
 
 The Savegame editor and Rack Studio share a disk cache of hardware previews in the application folder. Unchanged previews load again after a restart. Select hardware to see the front of the device in Properties. Column filters remain visible beside sorting controls.
 
