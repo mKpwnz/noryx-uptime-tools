@@ -259,6 +259,9 @@ jobs:
                   NORYX_MACOS_ARCHITECTURE: ${{ matrix.architecture }}
               run: |
                   set -euo pipefail
+                  # Use the physical runner path for fixtures that reject symlink ancestors.
+                  TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
+                  export TMPDIR
                   bash ./build-macos.sh "$NORYX_MACOS_ARCHITECTURE"
                   version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
                   output="target/actions/macos-$NORYX_MACOS_ARCHITECTURE"
