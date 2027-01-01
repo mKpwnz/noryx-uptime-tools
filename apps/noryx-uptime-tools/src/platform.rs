@@ -139,6 +139,20 @@ pub fn steam_roots() -> Vec<PathBuf> {
         .map(|name| home().join(name))
         .collect()
 }
+
+#[cfg(target_os = "linux")]
+pub fn additional_steam_roots() -> Vec<PathBuf> {
+    let home = home();
+    [
+        home.join(".steam/root"),
+        home.join(".steam/debian-installation"),
+        home.join(".var/app/com.valvesoftware.Steam/.steam/steam"),
+        data_home().join("Steam"),
+    ]
+    .into_iter()
+    .filter_map(|path| path.canonicalize().ok())
+    .collect()
+}
 pub fn platform_label() -> &'static str {
     layout(host()).label
 }

@@ -167,14 +167,18 @@ impl Manager {
             "Save or undo pending editor changes before changing folders."
         );
         if game {
-            let sdk = crate::platform::validator(&path);
+            let mut selected = crate::discovery::Discovery::default();
             ensure!(
-                sdk.is_file(),
-                "This folder does not contain the native Uptime SDK validator for this platform"
+                selected.select_game(&path),
+                "Choose the Uptime installation containing the game and native SDK validator"
             );
+            let mut next = self.preferences.clone();
+            next.game_folder = selected.game.clone();
+            next.save()?;
+            self.preferences = next;
             self.creator.invalidate();
-            self.discovery.game = Some(path);
-            self.discovery.sdk = Some(sdk);
+            self.discovery.game = selected.game;
+            self.discovery.sdk = selected.sdk;
         } else {
             ensure!(
                 !self.known_root(&path),

@@ -8,6 +8,11 @@ pub(super) struct PartsIndex {
     assigned: BTreeMap<String, Vec<usize>>,
     unassigned: Vec<usize>,
     linked: BTreeSet<String>,
+    fields: BTreeMap<String, usize>,
+    by_id: BTreeMap<String, usize>,
+    unlinked: Vec<usize>,
+    scroll: UniformListScrollHandle,
+    sections: BTreeMap<Option<usize>, Vec<parts::PartLine>>,
 }
 pub(super) use business::Location;
 use noryx_ui::catalog::{
@@ -55,7 +60,8 @@ impl Manager {
             .read(cx)
             .selected_source(cx)
             .and_then(|row| state.table_records[index].get(row))
-            .and_then(|id| state.analysis.records.iter().find(|r| &r.id == id));
+            .and_then(|id| state.part_index.by_id.get(id))
+            .and_then(|&i| state.analysis.records.get(i));
         let resolve = |r: &Record| {
             let name = record_value(r, "Model name")?;
             let saved = |field| {
@@ -296,6 +302,13 @@ pub(super) fn tables(window: &mut Window, cx: &mut Context<Manager>) -> [Entity<
             if previous == Some(next) {
                 return;
             }
+            if index == 0 && previous.is_some_and(|(selected, _, _)| selected != next.0) {
+                v.editor
+                    .beta
+                    .part_index
+                    .scroll
+                    .scroll_to_item(0, ScrollStrategy::Top);
+            }
             previous = Some(next);
             if index <= 1 {
                 v.inventory_preview(cx);
@@ -523,6 +536,14 @@ impl beta_ui::State {
     pub(super) fn populate_tables(&mut self, cx: &mut Context<Manager>) {
         self.clear_detail();
         self.part_index = PartsIndex::build(&self.analysis.records);
+        for (i, field) in self.fields.iter().enumerate() {
+            self.part_index
+                .fields
+                .insert(field.definition.id.clone(), i);
+            if !self.part_index.linked.contains(&field.definition.id) {
+                self.part_index.unlinked.push(i);
+            }
+        }
         self.workload_sources = [None; 2];
         self.table_query.clear();
         for (index, area) in [
@@ -671,42 +692,43 @@ impl Manager {
             ))
     }
 
-    fn network_settings(&self, linked: &BTreeSet<String>, cx: &Context<Self>) -> Vec<Div> {
-        self.editor
-            .beta
-            .fields
+    fn network_settings(&self, cx: &Context<Self>) -> Vec<Div> {
+        let beta = &self.editor.beta;
+        beta.part_index
+            .unlinked
             .iter()
-            .enumerate()
-            .filter(|(_, field)| {
-                field.definition.area == Area::Network
-                    && !linked.contains(field.definition.id.as_str())
-            })
-            .map(|(idx, _)| self.beta_field_content(idx, cx).w_full().mb_2())
+            .copied()
+            .filter(|&i| beta.fields[i].definition.area == Area::Network)
+            .map(|idx| self.beta_field_content(idx, cx).w_full().mb_2())
             .collect()
     }
     pub(super) fn inventory_table(&self, area: Area, cx: &Context<Self>) -> Div {
         let ui = self.ui;
         let index = table_index(area).expect("Inventory route");
-        let linked = &self.editor.beta.part_index.linked;
-        let selected = self.editor.beta.tables[index]
+        let beta = &self.editor.beta;
+        let selected = beta.tables[index]
             .read(cx)
             .selected_source(cx)
-            .and_then(|row| self.editor.beta.table_records[index].get(row))
-            .and_then(|id| {
-                self.editor
-                    .beta
-                    .analysis
-                    .records
-                    .iter()
-                    .enumerate()
-                    .find(|(_, r)| &r.id == id)
-            });
+            .and_then(|row| beta.table_records[index].get(row))
+            .and_then(|id| beta.part_index.by_id.get(id))
+            .map(|&i| (i, &beta.analysis.records[i]));
         let hardware = area == Area::Hardware;
+        let standalone = beta
+            .part_index
+            .unlinked
+            .iter()
+            .copied()
+            .filter(|&i| beta.fields[i].definition.area == area)
+            .map(|index| self.beta_field(index, cx).mb_0());
         let mut grid = ui.island().flex_1().min_h_0().min_w_0().p_3().flex().flex_col().gap_3()
-.when(area!=Area::Network,|v| v.children(self.editor.beta.fields.iter().enumerate().filter(|(_,field)|field.definition.area==area && !linked.contains(field.definition.id.as_str())).map(|(index,_)|self.beta_field(index,cx).mb_0())))
+            .when(area != Area::Network, |v| v.children(standalone))
             .child(self.table_strip(index,cx))
-            .child(div().flex_1().min_h_0().child(self.editor.beta.tables[index].clone()))
-.when(!hardware && area!=Area::Network, |v| v.child(ui.meta(match area{Area::Workloads=>"Request rows show demand without a matching unit. A dash means the snapshot provides no confirmed value.",Area::Customers=>"Traffic filters use Gb/s. Double-click a customer to inspect saved services and contracts.", Area::Network=>"WAN capacity sums subscribed lines. It does not measure throughput. Port numbers use saved indices.",_=>"Lowest % shows the lowest reported condition of linked parts. A dash means unavailable."})));
+            .child(div().flex_1().min_h_0().child(beta.tables[index].clone()))
+            .when(!hardware && area != Area::Network, |v| v.child(ui.meta(match area {
+                Area::Workloads => "Request rows show demand without a matching unit. A dash means the snapshot provides no confirmed value.",
+                Area::Customers => "Traffic filters use Gb/s. Double-click a customer to inspect saved services and contracts.",
+                _ => "Lowest % shows the lowest reported condition of linked parts. A dash means unavailable."
+            })));
         if !hardware && area != Area::Network {
             return grid;
         }
@@ -796,15 +818,16 @@ impl Manager {
                 .overflow_y_scroll();
             let fields = &self.editor.beta.fields;
             let editable = |idx| self.beta_field_content(idx, cx).w_full().mb_2();
-            let local = |id: &String| record.fields.contains(id);
+            let local = || {
+                record
+                    .fields
+                    .iter()
+                    .filter_map(|id| beta.part_index.fields.get(id).copied())
+            };
 
             facts = facts.child(heading("Identification"));
             if !collapsed("Identification") {
-                for (idx, _) in fields
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, f)| local(&f.definition.id) && f.definition.label == "Name")
-                {
+                for idx in local().filter(|&i| fields[i].definition.label == "Name") {
                     facts = facts.child(editable(idx));
                 }
             }
@@ -856,12 +879,8 @@ impl Manager {
             if !hardware {
                 facts = facts.child(heading("Network policy"));
                 if !collapsed("Network policy") {
-                    facts = facts.children(self.network_settings(linked, cx));
-                    for (idx, _) in fields
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, f)| local(&f.definition.id) && f.definition.label != "Name")
-                    {
+                    facts = facts.children(self.network_settings(cx));
+                    for idx in local().filter(|&i| fields[i].definition.label != "Name") {
                         facts = facts.child(editable(idx));
                     }
                     for key in ["wan policy", "From", "To", "link mode"] {
@@ -887,9 +906,7 @@ impl Manager {
                                         k.as_str(),
                                         "wan policy" | "From" | "To" | "link mode"
                                     ))
-                                && !fields.iter().any(|f| {
-                                    local(&f.definition.id) && f.definition.label == *k && !hardware
-                                })
+                                && (hardware || !local().any(|i| fields[i].definition.label == *k))
                         })
                         .map(|(k, v)| fact(k, v)),
                 );
@@ -911,28 +928,20 @@ impl Manager {
                 ui.meta("Select a device to see its saved properties and installed parts."),
             ));
             if !hardware {
-                inspector = inspector.children(self.network_settings(linked, cx));
+                inspector = inspector.children(self.network_settings(cx));
             }
         }
-        if hardware {
-            let extra = self.unassigned_parts(cx);
-            if selected.is_some() || extra.is_some() {
-                let body = div()
-                    .id("part-scroll")
-                    .overflow_y_scroll()
-                    .when_some(selected, |v, (i, _)| v.child(self.device_parts(i, cx)))
-                    .children(extra);
-                center = center.child(
-                    ui.island()
-                        .flex()
-                        .flex_col()
-                        .p_3()
-                        .h(relative(0.38))
-                        .min_h_0()
-                        .debug_selector(|| "parts-island".into())
-                        .child(self.scroller(scrollbars::Area::RecordFields, body, cx)),
-                );
-            }
+        if hardware && (selected.is_some() || !beta.part_index.unassigned.is_empty()) {
+            center = center.child(
+                ui.island()
+                    .flex()
+                    .flex_col()
+                    .p_3()
+                    .h(relative(0.38))
+                    .min_h_0()
+                    .debug_selector(|| "parts-island".into())
+                    .child(self.parts_panel(selected.map(|(i, _)| i), cx)),
+            );
         }
         let owner = cx.weak_entity();
         let splitter = div()
@@ -1066,6 +1075,92 @@ mod regression {
     };
     use gpui::{AppContext, IntoElement, px};
     use gpui::{Modifiers, TestAppContext, WindowAppearance, point, size};
+    #[gpui::test]
+    fn large_hardware_view_keeps_offscreen_parts_out_of_the_frame(cx: &mut TestAppContext) {
+        let executor = cx.executor();
+        executor.allow_parking();
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let target = slot.clone();
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let manager = cx.new(|cx| {
+                let mut manager = Manager::with_preferences(
+                    window,
+                    cx,
+                    WindowAppearance::Dark,
+                    theme::Preferences::default(),
+                );
+                manager.applied_caption =
+                    Some(manager.preferences.appearance.dark(window.appearance()));
+                manager
+            });
+            *target.borrow_mut() = Some(manager.clone());
+            noryx_ui::catalog::Root::new(manager, window, cx)
+        });
+        let manager = slot.borrow_mut().take().unwrap();
+        manager.update(cx, |this, cx| {
+            this.selected_save = Some("synthetic.save".into());
+            this.loaded = Some(save::decode(save::analysis::tests::fixture()).unwrap());
+            let mut analysis = save::analysis::Analysis::read(this.loaded.as_ref().unwrap());
+            let device = analysis
+                .records
+                .iter()
+                .find(|r| r.id == "pool:1")
+                .unwrap()
+                .clone();
+            let part = analysis
+                .records
+                .iter()
+                .find(|r| r.id == "components:1")
+                .unwrap()
+                .clone();
+            for i in 0..130 {
+                let mut copy = device.clone();
+                copy.id = format!("pool:{}", 1000 + i);
+                analysis.records.push(copy);
+            }
+            for i in 0..256 {
+                let mut copy = part.clone();
+                copy.id = format!("components:{}", 1000 + i);
+                copy.links.clear();
+                analysis.records.push(copy);
+            }
+            this.initialize_editor(analysis, cx);
+            this.editor.section = editor_ui::Section::Beta(Area::Hardware);
+        });
+        let start = std::time::Instant::now();
+        for _ in 0..10 {
+            manager.update(cx, |_, cx| cx.notify());
+            cx.draw(point(px(0.), px(0.)), size(px(1600.), px(900.)), |_, _| {
+                root.clone().into_any_element()
+            });
+        }
+        let last = manager.read_with(cx, |this, _| this.editor.beta.analysis.records.len() - 1);
+        let selector: &'static str = format!("device-part-{last}").leak();
+        eprintln!(
+            "Ten synthetic Hardware & Parts redraws {:?}",
+            start.elapsed()
+        );
+        assert!(cx.debug_bounds("parts-island").is_some());
+        assert!(cx.debug_bounds(selector).is_none());
+        manager.update(cx, |this, cx| {
+            let parts = &this.editor.beta.part_index;
+            let selected = this.editor.beta.tables[0]
+                .read(cx)
+                .selected_source(cx)
+                .unwrap();
+            let id = &this.editor.beta.table_records[0][selected];
+            let rows = parts.sections[&None].len() + parts.sections[&Some(parts.by_id[id])].len();
+            parts
+                .scroll
+                .scroll_to_item_strict(rows - 1, gpui::ScrollStrategy::Bottom);
+            cx.notify();
+        });
+        cx.draw(point(px(0.), px(0.)), size(px(1600.), px(900.)), |_, _| {
+            root.clone().into_any_element()
+        });
+        assert!(cx.debug_bounds(selector).is_some());
+    }
+
     #[gpui::test]
     fn actual_row_action_opens_detail_page_and_confirmed_record_edit_joins_global_review(
         cx: &mut TestAppContext,

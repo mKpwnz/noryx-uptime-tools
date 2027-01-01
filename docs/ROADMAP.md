@@ -1,5 +1,10 @@
 # NORYX | Uptime Tools roadmap
 
+## v0.2.1
+
+- [x] Raise the maximum update package size from 128 MiB to **512 MiB (536,870,912 bytes)** per file. Apply the same inclusive limit in release packaging, metadata checks, streamed downloads, integrity verification and recovery. Remove the older 32 MiB alias requirement. Older clients do not constrain new packages.
+- [ ] Test Windows and Linux at the limit and one byte over. Cover fragmented transfers, interruptions, retries, checksum failures and rollback after a failed restart. Keep manual downloads available. Clients running v0.2.0 still enforce 128 MiB until they install the new updater.
+
 ## Rack Studio backlog
 
 ### v0.2 · Islands redesign
@@ -42,7 +47,6 @@
 
 ## TODO for a future release
 
-- [ ] Review the entire update process from release packaging through restart and recovery. Reconcile the 32 MiB release check for older clients with the 128 MiB download limit in v0.1.4 and later. Decide how to support older clients as packages grow. Test larger Windows and Linux downloads over slow connections, interrupted transfers, retries, integrity checks and recovery after a failed restart. Keep a clear manual download option when automatic updates fail.
 
 ## Earlier milestones
 

@@ -47,6 +47,7 @@ impl RackView {
 pub(super) struct Preferences {
     pub appearance: Mode,
     pub avatars: bool,
+    pub game_folder: Option<PathBuf>,
     pub custom_mod_locations: Vec<PathBuf>,
     pub rack_view: RackView,
     pub rack_labels: Option<bool>,
@@ -59,6 +60,7 @@ impl Default for Preferences {
         Self {
             appearance: Mode::System,
             avatars: true,
+            game_folder: None,
             custom_mod_locations: Vec::new(),
             rack_view: RackView::default(),
             rack_labels: None,
@@ -217,9 +219,11 @@ mod tests {
         let path = dir.path().join("settings.json");
         let mut prefs = Preferences::default();
         assert_eq!(prefs.designer_view(), super::RackView::Live);
+        prefs.game_folder = Some(dir.path().join("Uptime"));
         prefs.custom_mod_locations.push(dir.path().join("custom"));
         prefs.save_to(path.clone()).unwrap();
         let saved: Preferences = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(prefs.game_folder, saved.game_folder);
         assert_eq!(prefs.custom_mod_locations, saved.custom_mod_locations);
         assert_eq!(saved.designer_view(), super::RackView::Live);
     }
