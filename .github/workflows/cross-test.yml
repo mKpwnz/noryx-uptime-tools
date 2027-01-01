@@ -34,7 +34,7 @@ jobs:
                       target: x86_64-apple-darwin
                       arch: x64
                     - name: macOS Apple Silicon
-                      runner: macos-15
+                      runner: [self-hosted, macOS, X64, mk-runner]
                       target: aarch64-apple-darwin
                       arch: arm64
         steps:
@@ -75,7 +75,7 @@ jobs:
             - name: Test and verify Linux AppImage
               if: runner.os == 'Linux'
               run: bash ./build.sh --public-only
-            - name: Test and verify native macOS app and DMG
+            - name: Build and verify macOS app and DMG
               if: runner.os == 'macOS'
               env:
                   CARGO_BUILD_JOBS: 3
@@ -83,8 +83,15 @@ jobs:
                   ARCH: ${{ matrix.arch }}
               run: |
                   set -euo pipefail
-                  rustc -vV | grep -Fx "host: $EXPECTED_TARGET"
-                  if ! xcrun --find metal >/dev/null 2>&1; then
+                  if [[ "$ARCH" == arm64 ]]; then
+                      export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+                      rustc -vV | grep -Fx "host: x86_64-apple-darwin"
+                  else
+                      rustc -vV | grep -Fx "host: $EXPECTED_TARGET"
+                  fi
+                  TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
+                  export TMPDIR
+                  if [[ "$ARCH" == x64 ]] && ! xcrun --find metal >/dev/null 2>&1; then
                       xcodebuild -downloadComponent MetalToolchain
                   fi
                   bash ./build-macos.sh "$ARCH"
