@@ -6,7 +6,20 @@ use crate::explorer::{
 };
 use noryx_ui::sidebar::{Sidebar, SidebarItem};
 use std::sync::Arc;
+mod filters;
 mod view;
+
+/// Shared flat face for saved devices and browsed models.
+pub(super) fn property_face(mesh: &Mesh, model: &Model) -> Option<Arc<RenderImage>> {
+    let units = model.units.unwrap_or(1).clamp(1, 48);
+    let mut image = mesh
+        .property_front(units, model.category == "Server")
+        .ok()?;
+    for pixel in image.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)])))
+}
 
 pub(super) struct Explorer {
     pub(super) catalog: Catalog,
@@ -18,20 +31,27 @@ pub(super) struct Explorer {
     model: usize,
     pub(super) search: Entity<input::TextInput>,
     query: String,
-    sources_closed: bool,
+    source_filter: Option<usize>,
+    pub(super) source_picker: Option<Entity<select::ChoiceState>>,
+    pub(super) property_tab: usize,
     search_collapsed: BTreeSet<usize>,
     search_hidden: BTreeSet<(usize, &'static str)>,
     expanded: BTreeSet<usize>,
     branches: BTreeSet<(usize, &'static str)>,
-    loaded: BTreeSet<usize>,
+    pub(super) loaded: BTreeSet<usize>,
     reading: Option<usize>,
     epoch: u64,
     viewport: (u32, u32),
     scale_factor: f32,
-    pub(super) details: bool,
+    pub(super) fullscreen: bool,
+
+    hq: bool,
+    focus: FocusHandle,
+    thumbnail: Option<Arc<RenderImage>>,
     sidebar: scrollbars::ScrollState,
     body: scrollbars::ScrollState,
     pub(super) camera: Camera,
+    pub(super) displayed: Option<(Camera, (u32, u32))>,
     drag: Option<(Point<Pixels>, MouseButton)>,
     mesh: Option<Arc<Mesh>>,
     original: bool,
@@ -41,6 +61,16 @@ pub(super) struct Explorer {
     revision: u64,
 }
 impl Explorer {
+    pub(super) fn index_progress(&self) -> (String, f32) {
+        let n = self.catalog.packages.len();
+        if n == 0 {
+            return ("Indexing hardware sources…".into(), 0.1);
+        }
+        (
+            format!("Reading hardware sources   {} / {n}", self.loaded.len()),
+            0.1 + 0.2 * self.loaded.len() as f32 / n as f32,
+        )
+    }
     pub(super) fn rack_aspect(&self) -> f32 {
         if self.viewport.0 == 0 || self.viewport.1 == 0 {
             return 1.;
@@ -65,7 +95,7 @@ impl Explorer {
             }
             this.explorer.query = query;
             this.explorer.search_collapsed.clear();
-            this.explorer.sources_closed = false;
+
             this.explorer.search_hidden.clear();
             this.load_next_source(cx);
             this.explorer.sidebar.scroll_to_start();
@@ -80,7 +110,9 @@ impl Explorer {
             loading: false,
             pack: usize::MAX,
             search_collapsed: Default::default(),
-            sources_closed: false,
+            source_filter: None,
+            source_picker: None,
+            property_tab: 0,
             search_hidden: Default::default(),
             expanded: Default::default(),
             branches: Default::default(),
@@ -89,13 +121,18 @@ impl Explorer {
             epoch: 0,
             viewport: (0, 0),
             scale_factor: 1.,
-            details: false,
+            fullscreen: false,
+
+            hq: true,
+            focus: cx.focus_handle(),
+            thumbnail: None,
             model: 0,
             search,
             query: String::new(),
             sidebar: scrollbars::ScrollState::new(),
             body: scrollbars::ScrollState::new(),
             camera: Default::default(),
+            displayed: None,
             drag: None,
             mesh: None,
             original: false,
@@ -110,6 +147,7 @@ impl Explorer {
             .packages
             .iter()
             .enumerate()
+            .filter(|(i, _)| self.source_filter.is_none_or(|f| f == *i))
             .filter_map(|(i, p)| {
                 let m = &p.pack.manifest;
                 if self.query.is_empty() {
@@ -151,11 +189,13 @@ impl Explorer {
         self.revision += 1;
         self.message = None;
         self.mesh = Some(mesh);
+        self.displayed = None;
     }
     pub(super) fn viewer_problem(&self) -> Option<&str> {
         self.message.as_deref()
     }
     fn clear_frame(&mut self, cx: &mut Context<Manager>) {
+        self.displayed = None;
         if let Some(old) = self.image.take() {
             cx.drop_image(old, None);
         }
@@ -163,6 +203,7 @@ impl Explorer {
 }
 impl Manager {
     pub(super) fn reset_explorer(&mut self, cx: &mut Context<Self>) {
+        self.editor.beta.preview.clear(cx);
         self.reset_racks(cx);
         let s = &mut self.explorer;
         s.epoch += 1;
@@ -170,6 +211,8 @@ impl Manager {
         s.reading = None;
         s.loading = false;
         s.catalog = Catalog::default();
+        s.source_filter = None;
+        s.source_picker = None;
         self.choose_model(usize::MAX, 0, cx);
     }
     pub(super) fn scan_explorer(&mut self, cx: &mut Context<Self>) {
@@ -220,8 +263,11 @@ impl Manager {
                     return;
                 }
                 s.catalog = catalog;
+                s.source_filter = None;
+                s.source_picker = None;
                 s.sidebar.scroll_to_start();
                 this.choose_model(usize::MAX, 0, cx);
+                this.resume_model(cx);
                 this.load_next_source(cx);
             });
         })
@@ -274,8 +320,8 @@ impl Manager {
         })
         .detach();
     }
-    // Metadata first. A search may index remaining sources, one at a time.
-    // Always prioritize expanded nodes, and never preload a GLB.
+    // Read all metadata serially within the catalog budget. Expanded sources go first.
+    // GLB files are opened only when their model is selected.
     pub(super) fn load_next_source(&mut self, cx: &mut Context<Self>) {
         let s = &mut self.explorer;
         if s.loading || s.reading.is_some() {
@@ -286,13 +332,12 @@ impl Manager {
             .iter()
             .copied()
             .find(|i| !s.loaded.contains(i))
-            .or_else(|| {
-                (self.page == Page::Rack || !s.query.is_empty())
-                    .then(|| (0..s.catalog.packages.len()).find(|i| !s.loaded.contains(i)))
-                    .flatten()
-            });
+            .or_else(|| (0..s.catalog.packages.len()).find(|i| !s.loaded.contains(i)));
         let Some(i) = next else {
             self.prepare_racks(cx);
+            if !self.planner.editor_loading {
+                self.inventory_preview(cx);
+            }
             return;
         };
         let Some(p) = s.catalog.packages.get(i) else {
@@ -359,6 +404,7 @@ impl Manager {
                         Err(e) => p.warnings.push(format!("Catalog unavailable · {e}")),
                     }
                 }
+                this.resume_model(cx);
                 this.load_next_source(cx);
                 cx.notify();
             });
@@ -366,11 +412,80 @@ impl Manager {
         .detach();
     }
 
+    pub(super) fn resume_model(&mut self, cx: &mut Context<Self>) {
+        let s = &mut self.explorer;
+        if self.page != Page::Explorer || s.loading {
+            return;
+        }
+        let Some(home::Target::Model {
+            source,
+            package,
+            version,
+            id,
+            category,
+        }) = self.home.pending_model.as_ref()
+        else {
+            return;
+        };
+        if let Some((i, p)) = s.catalog.packages.iter().enumerate().find(|(_, p)| {
+            p.pack.path == *source
+                && p.pack.manifest.id == *package
+                && p.pack.manifest.version == *version
+        }) {
+            s.source_filter = None;
+            s.source_picker = None;
+            s.expanded.insert(i);
+            if !s.loaded.contains(&i) {
+                self.load_next_source(cx);
+                return;
+            }
+            let mut rows = p
+                .models
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.id == *id && m.category == *category);
+            if let Some((j, _)) = rows.next()
+                && rows.next().is_none()
+            {
+                s.branches.insert((i, p.models[j].category));
+                self.choose_model(i, j, cx);
+                return;
+            }
+        }
+        self.home.pending_model = None;
+        self.home_notice(
+            "Model unavailable or source changed. Choose a model in Mod Explorer.",
+            cx,
+        );
+    }
+
     pub(super) fn choose_model(&mut self, i: usize, j: usize, cx: &mut Context<Self>) {
         let s = &mut self.explorer;
-        s.details = false;
+        s.fullscreen = false;
+
+        if let Some(old) = s.thumbnail.take() {
+            cx.drop_image(old, None);
+        }
         s.pack = i;
+        s.property_tab = 0;
         s.model = j;
+        if i != usize::MAX {
+            self.home.pending_model = None;
+            if let Some(model) = s.selected() {
+                let pack = &s.catalog.packages[i].pack;
+                self.home.record(
+                    home::Target::Model {
+                        source: pack.path.clone(),
+                        package: pack.manifest.id.clone(),
+                        version: pack.manifest.version.clone(),
+                        id: model.id.clone(),
+                        category: model.category.to_owned(),
+                    },
+                    model.name.clone(),
+                    format!("{}  ·  {}", pretty_id(&pack.manifest.id), model.category),
+                );
+            }
+        }
         s.drag = None;
         s.camera = Camera::default();
         s.body.scroll_to_start();
@@ -394,7 +509,16 @@ impl Manager {
             return;
         }
         let revision = s.revision;
-        let camera = s.camera;
+        let mut camera = s.camera;
+        let product = model.is_some() && self.page == Page::Explorer;
+        let hq = !product || s.hq;
+        let output = if hq {
+            viewport
+        } else {
+            ((viewport.0 / 2).max(1), (viewport.1 / 2).max(1))
+        };
+        let thumbnail_needed = product && s.thumbnail.is_none();
+        camera.transparent = true;
         let quick = s.drag.is_some();
         let mesh = s.mesh.clone();
         let game = s.game.clone();
@@ -404,7 +528,7 @@ impl Manager {
             let mesh = match mesh {
                 Some(mesh) => mesh,
                 None => {
-                    let Some(model) = model else {
+                    let Some(model) = model.clone() else {
                         anyhow::bail!("No model")
                     };
                     Arc::new(if let Some(path) = model.path {
@@ -422,7 +546,12 @@ impl Manager {
                     })
                 }
             };
-            let mut pixels = mesh.render(camera, quick, viewport)?;
+            let thumbnail = if thumbnail_needed {
+                model.as_ref().and_then(|m| property_face(&mesh, m))
+            } else {
+                None
+            };
+            let mut pixels = mesh.render(camera, quick, output)?;
             for p in pixels.pixels_mut() {
                 p.0.swap(0, 2);
             }
@@ -430,6 +559,7 @@ impl Manager {
                 mesh,
                 Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])),
                 original,
+                thumbnail,
             ))
         });
         cx.spawn(async move |this, cx| {
@@ -442,12 +572,16 @@ impl Manager {
                     return;
                 }
                 match result {
-                    Ok((mesh, image, original)) => {
+                    Ok((mesh, image, original, thumbnail)) => {
+                        if thumbnail.is_some() {
+                            s.thumbnail = thumbnail;
+                        }
                         s.original = original;
                         s.mesh = Some(mesh);
                         s.message = None;
                         s.clear_frame(cx);
                         s.image = Some(image);
+                        s.displayed = Some((camera, viewport));
                     }
                     Err(e) => {
                         if let Some(p) = s.catalog.packages.get_mut(s.pack)
@@ -481,7 +615,13 @@ impl Manager {
                         return;
                     }
                 }
-                if viewport != s.viewport || camera != s.camera || quick != s.drag.is_some() {
+                let mut current = s.camera;
+                current.transparent = true;
+                if (product && hq != s.hq)
+                    || viewport != s.viewport
+                    || camera != current
+                    || quick != s.drag.is_some()
+                {
                     this.render_model(cx);
                 }
                 cx.notify();
@@ -494,20 +634,72 @@ impl Manager {
         let s = &self.explorer;
         let ui = self.ui;
         let results = s.results();
-        let refresh = self.refresh_mod_button("refresh-explorer", cx);
-        let sidebar = Sidebar::new("explorer-sidebar", &s.sidebar)
+        use noryx_ui::icons::{Icon, IconName};
+        let count: usize = results
+            .iter()
+            .map(|(i, rows)| {
+                if s.query.is_empty() {
+                    s.catalog.packages[*i].models.len()
+                } else {
+                    rows.len()
+                }
+            })
+            .sum();
+
+        let mut mods = Sidebar::new("explorer-sidebar", &s.sidebar)
+            .width(self.nav_width())
             .area(scrollbars::Area::Components)
-            .header(ui.section_title("SKU catalog", results.len(), None))
+            .header(
+                ui.workspace_title(
+                    IconName::Package,
+                    "Sources",
+                    if s.loading || s.reading.is_some() {
+                        format!(
+                            "Indexing models · {} / {} sources",
+                            s.loaded.len(),
+                            s.catalog.packages.len()
+                        )
+                    } else {
+                        let sources = results.len();
+                        let source_label = if sources == 1 { "source" } else { "sources" };
+                        let model_label = if count == 1 { "model" } else { "models" };
+                        format!("{count} {model_label} · {sources} {source_label}")
+                    },
+                )
+                .child(noryx_ui::tooltip::text(
+                    "explorer-toggle-tip",
+                    "Expand or collapse sources",
+                    ui.glyph_action("explorer-toggle", IconName::Layers01, true)
+                        .debug_selector(|| "explorer-toggle".into())
+                        .on_click(cx.listener(|mgr, _, _, cx| mgr.toggle_sources(cx))),
+                )),
+            )
             .toolbar(
                 ui.island()
-                    .p_2()
+                    .px(px(14.))
+                    .pt(px(2.))
+                    .pb_3()
                     .flex()
                     .flex_col()
                     .gap_2()
                     .child(s.search.clone())
-                    .child(refresh.w_full()),
+                    .when_some(s.source_picker.as_ref(), |v, state| {
+                        use noryx_ui::catalog::controls::{Sizable, Size, select::Select};
+                        v.child(
+                            div()
+                                .w_full()
+                                .h(px(32.))
+                                .debug_selector(|| "explorer-source-select".into())
+                                .child(
+                                    Select::new(state)
+                                        .islands(true)
+                                        .placeholder("All sources")
+                                        .menu_width(px(self.nav_width() - 28.))
+                                        .with_size(Size::Medium),
+                                ),
+                        )
+                    }),
             );
-        use noryx_ui::icons::IconName;
         let arrow = |open| {
             if open {
                 IconName::ChevronDown
@@ -515,18 +707,29 @@ impl Manager {
                 IconName::ChevronRight
             }
         };
-        let mut mods = sidebar.item(
-            SidebarItem::new("source-root", "Sources")
-                .icon(arrow(!s.sources_closed))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.explorer.sources_closed = !this.explorer.sources_closed;
-                    cx.notify();
-                })),
-        );
         if s.reading.is_some() && !s.query.is_empty() {
             mods = mods.content(ui.meta("Indexing specifications…"));
         }
-        for (i, rows) in results.into_iter().take_while(|_| !s.sources_closed) {
+        if results.is_empty() && !s.query.is_empty() && s.reading.is_none() {
+            mods = mods.content(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .py_4()
+                    .child(ui.meta("No hardware matches this search."))
+                    .child(
+                        ui.button("reset-model-search", "Clear search", false, true)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.explorer
+                                    .search
+                                    .update(cx, |field, cx| field.set_value("", cx))
+                            })),
+                    ),
+            );
+        }
+        for (i, rows) in results {
             let p = &s.catalog.packages[i];
             let searching = !s.query.is_empty();
             let open = if searching {
@@ -534,9 +737,49 @@ impl Manager {
             } else {
                 s.expanded.contains(&i)
             };
-            let mut item = SidebarItem::new(("explore-pack", i), pretty_id(&p.pack.manifest.id))
-                .icon(arrow(open))
-                .selected(s.pack == i && s.selected().is_none())
+            let shown = if searching {
+                rows.len()
+            } else {
+                p.models.len()
+            };
+            let label = if p.vanilla {
+                "Vanilla".to_string()
+            } else {
+                format!(
+                    "{} (v{})",
+                    pretty_id(&p.pack.manifest.id),
+                    p.pack.manifest.version
+                )
+            };
+            let item = div()
+                .id(("explore-pack", i))
+                .w_full()
+                .min_h(px(36.))
+                .py_1()
+                .rounded_sm()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .text_color(ui.rgb(MUTED))
+                .cursor_pointer()
+                .hover(move |style| style.bg(ui.rgb(HOVER)))
+                .child(Icon::new(arrow(open)).size(14.))
+                .child(
+                    ui.label(label, TEXT, 13.)
+                        .line_height(px(17.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .flex_1()
+                        .min_w_0(),
+                )
+                .child(ui.badge(
+                    if s.loaded.contains(&i) {
+                        shown.to_string()
+                    } else {
+                        "…".into()
+                    },
+                    false,
+                ))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if searching {
                         if !this.explorer.search_collapsed.remove(&i) {
@@ -549,19 +792,17 @@ impl Manager {
                     }
                     cx.notify();
                 }));
-            if !p.vanilla {
-                item = item
-                    .badge(ui.badge(
-                        if p.workshop.is_some() {
-                            "Steam"
-                        } else {
-                            "Local"
-                        },
-                        false,
-                    ))
-                    .badge(ui.badge(p.pack.manifest.version.clone(), false));
-            }
-            mods = mods.content(div().w_full().pl_2().flex_none().child(item));
+            mods = mods.content(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .mt_1()
+                    .child(noryx_ui::tooltip::text(
+                        SharedString::from(format!("explore-source-{i}")),
+                        filters::source_name(p),
+                        item,
+                    )),
+            );
             if !open {
                 continue;
             }
@@ -585,8 +826,9 @@ impl Manager {
                     s.branches.contains(&branch)
                 };
                 let kind = SidebarItem::new(("explore-type", i * 8192 + j), category)
+                    .compact()
                     .icon(arrow(show))
-                    .badge(ui.badge(group.len().to_string(), false))
+                    .badge(ui.label(group.len().to_string(), MUTED, 12.))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if searching {
                             if !this.explorer.search_hidden.remove(&branch) {
@@ -597,7 +839,7 @@ impl Manager {
                         }
                         cx.notify();
                     }));
-                mods = mods.content(div().w_full().pl_6().flex_none().child(kind));
+                mods = mods.content(div().w_full().pl_3().flex_none().child(kind));
                 if !show {
                     continue;
                 }
@@ -605,56 +847,69 @@ impl Manager {
                     let model = &p.models[leaf];
                     let row =
                         SidebarItem::new(("explore-model", i * 8192 + leaf), model.name.clone())
+                            .compact()
+                            .icon(IconName::Cube)
+                            .badge(ui.label(
+                                model.units.map(|u| format!("{u}U")).unwrap_or_default(),
+                                MUTED,
+                                12.,
+                            ))
                             .selected(i == s.pack && leaf == s.model)
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.choose_model(i, leaf, cx)),
                             );
-                    mods = mods.content(div().w_full().pl_10().flex_none().child(row));
+                    mods = mods.content(div().w_full().pl_6().flex_none().child(row));
                 }
             }
         }
         let list = div().min_h_0().flex_1().child(mods);
-        let mut url = http::Url::parse("https://steamcommunity.com/workshop/browse/?appid=4813880")
-            .expect("fixed Steam URL");
-        if !s.query.is_empty() {
-            url.query_pairs_mut().append_pair("searchtext", &s.query);
-        }
         div()
             .flex_none()
             .flex()
             .flex_col()
             .h_full()
             .min_h_0()
-            .w(px(layout::SIDEBAR_WIDTH))
-            .gap_2()
+            .w(px(self.nav_width()))
             .child(list)
-            .child(
-                ui.button("browse-workshop", "Browse Steam Workshop", false, true)
-                    .w_full()
-                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url.as_str()))),
-            )
     }
-    pub(super) fn explorer_page(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn explorer_page(&self, window: &Window, cx: &Context<Self>) -> Div {
         let s = &self.explorer;
-        if let Some(model) = s.selected().filter(|m| !s.details && m.has_viewer()) {
-            let mut main = div()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(self.product_view(model, cx));
-            if !model.specs.is_empty() {
-                main = main.child(self.spec_summary(model));
+        if let Some(model) = s.selected() {
+            if s.fullscreen && model.has_viewer() {
+                return self.product_view(model, cx);
             }
+            let viewer = model.has_viewer();
+            let stack = window.viewport_size().width < px(1060.);
+            let mut center = div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .gap_2()
+                .when(stack, |v| v.flex_col());
+            if viewer {
+                center = center.child(self.product_view(model, cx));
+            }
+            center = center.child(
+                self.model_properties(model, cx)
+                    .when(stack, |v| v.w_full().h(relative(0.5)))
+                    .when(!viewer, |v| v.w_full().h_full()),
+            );
             return div()
                 .flex()
                 .size_full()
                 .gap_2()
                 .child(self.explorer_sidebar(cx))
-                .child(main);
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .child(self.product_header(model))
+                        .child(center),
+                );
         }
         let mut body = div()
             .id("explorer-body")
@@ -671,45 +926,7 @@ impl Manager {
             );
         }
         if let Some(p) = s.catalog.packages.get(s.pack) {
-            if let Some(model) = s.selected() {
-                body = body
-                    .child(
-                        self.ui
-                            .island()
-                            .p_3()
-                            .mb_2()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .when(!model.has_viewer(), |row| {
-                                row.child(self.ui.badge(model.category, true))
-                            })
-                            .when(model.has_viewer(), |row| {
-                                row.child(
-                                    self.ui
-                                        .button("return-studio", "‹  Back to viewer", false, true)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.explorer.details = false;
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            .child(self.ui.label(model.name.clone(), TEXT, FONT_SECTION))
-                            .when(!model.has_viewer(), |row| {
-                                row.child(self.ui.meta("Technical preview · 3D model unavailable"))
-                            }),
-                    )
-                    .when(!model.description.is_empty(), |body| {
-                        body.child(
-                            self.ui
-                                .island()
-                                .p_3()
-                                .mb_2()
-                                .child(self.ui.meta(model.description.clone())),
-                        )
-                    })
-                    .child(self.specifications(model).mb_2());
-            } else if !p.models.is_empty() {
+            if !p.models.is_empty() {
                 body = body.child(
                     self.ui.island().p_4().mb_2().child(
                         self.ui

@@ -90,17 +90,15 @@ impl Manager {
         .detach();
     }
 
-    pub(super) fn snapshot_picker(&self, window: &Window, columns: Div, cx: &Context<Self>) -> Div {
+    pub(super) fn snapshot_picker(&self, count: usize, columns: Div, cx: &Context<Self>) -> Div {
         let p = &self.planner.placement;
         let ui = self.ui;
         let mut picker = div()
             .flex()
             .flex_col()
             .gap_2()
-            .w(px((f32::from(window.viewport_size().width) - 64.).min(940.)))
-            .h(px(
-                (f32::from(window.viewport_size().height) - 200.).min(740.)
-            ))
+            .flex_1()
+            .min_w_0()
             .child(columns);
         if !p.message.is_empty() {
             picker = picker.child(self.error_panel(
@@ -109,6 +107,10 @@ impl Manager {
                 "Select another snapshot or retry after checking Uptime and your packages.",
                 cx,
             ));
+            return picker;
+        }
+        if count == 0 {
+            return picker;
         }
         let mut status = ui.island().flex().flex_col().gap_2().p_3().flex_none();
         if let Some(check) = &p.checked {
@@ -135,8 +137,9 @@ impl Manager {
             }
             status=status.child(div().flex().gap_3().items_center()
                 .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
-                    .child(ui.label(format!("Snapshot CSIM {}   ·   Uptime {}   ·   Runner CSIM {}",check.version,check.engine,check.runner),TEXT,FONT_TITLE))
-                    .child(ui.meta(if upgrade {"Creates a separate upgraded snapshot and a backup. Your original stays unchanged."} else {"Compatible format. Placement will use a separate copy."})))
+.child(ui.label(if upgrade{"Compatible copy required".to_owned()}else{format!("Compatible · {}",self.planner.placement_entry(&self.discovery.saves).map(save_name).unwrap_or_default())},TEXT,FONT_BODY).font_weight(FontWeight::SEMIBOLD).truncate())
+.child(ui.meta(format!("Snapshot CSIM {}   ·   Uptime {}   ·   Runner CSIM {}",check.version,check.engine,check.runner)))
+.child(ui.meta(if upgrade {"Creates an upgraded snapshot and a backup. Your original stays unchanged."} else {"Placement uses a copy. Your original stays unchanged."})))
                 .child(ui.button("use-snapshot",if upgrade {"Create compatible copy"} else {"Next · Components"},true,!p.busy && (scripts.is_empty() || p.convert_lua))
                     .debug_selector(||"use-snapshot".into())
                     .on_click(cx.listener(move |v,_,_,cx|{
@@ -156,15 +159,9 @@ impl Manager {
             status = status.child(ui.meta(if p.busy {
                 "Checking snapshot…"
             } else {
-                "Choose a savegame and snapshot to check compatibility."
+                "Select a snapshot to check compatibility."
             }));
         }
-        div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .justify_center()
-            .items_center()
-            .child(picker.child(status))
+        picker.child(status)
     }
 }

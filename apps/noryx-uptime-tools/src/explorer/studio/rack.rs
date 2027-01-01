@@ -6,8 +6,162 @@ use anyhow::Context;
 // centre differs between the wall, half-height and full-height housings.
 pub(super) const UNIT: f32 = 0.0445;
 
+// Same mounting datum, perspective and frame as the CPU and GPU renderers.
+// Cache bounds when assembling a cabinet, never walk the mesh on pointer motion.
+#[derive(Clone, Copy)]
+pub(crate) struct RackGeometry(pub(super) Bounds);
+impl Mesh {
+    pub(crate) fn template() -> Self {
+        Self {
+            parts: Vec::new(),
+            markers: Vec::new(),
+            scene: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn rack_geometry(&self) -> Result<RackGeometry> {
+        Ok(RackGeometry(Bounds::new(self)?))
+    }
+}
+impl RackGeometry {
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self(Bounds {
+            center: Vec3::new(0., 20.5 * UNIT, -0.5),
+            span: 2.,
+            half: Vec3::new(0.15, 0.5, 0.25),
+        })
+    }
+    #[cfg(test)]
+    pub(crate) fn cabinet_fixture(size: u8) -> Self {
+        let wall = size <= 12;
+        let half = Vec3::new(
+            if wall { 0.3 } else { 0.4 },
+            (f32::from(size) * UNIT + 0.12) * 0.5,
+            if wall { 0.225 } else { 0.5 },
+        );
+        let span = 2. * half.max_element();
+        Self(Bounds {
+            center: Vec3::new(
+                0.,
+                (f32::from(size) - 1.) * UNIT * 0.5,
+                if wall {
+                    -half.z
+                } else {
+                    rail_depth(size) + rear_depth(size) + half.z
+                },
+            ),
+            span,
+            half: half / span,
+        })
+    }
+    pub(crate) fn project(self, camera: Camera, viewport: (u32, u32), size: u8) -> Vec<[Vec2; 4]> {
+        // Only the front rails are valid drag and drop targets.
+        let frame = Projection::new(self.0, camera, viewport);
+        let front = rail_depth(size);
+        if frame.eye.z <= front + 0.12 * self.0.span {
+            return Vec::new();
+        }
+        frame.rows(size, [-HALF_RAIL, front], [HALF_RAIL, front])
+    }
+
+    pub(crate) fn stack_edge(
+        self,
+        camera: Camera,
+        viewport: (u32, u32),
+        index: u8,
+    ) -> Option<[Vec2; 4]> {
+        let frame = Projection::new(self.0, camera, viewport);
+        let half = self.0.half * self.0.span;
+        let front = self.0.center.z + half.z;
+        let back = self.0.center.z - half.z;
+        let y = (f32::from(index) - 0.5) * UNIT;
+        let edge = [
+            (-HALF_RAIL, front),
+            (HALF_RAIL, front),
+            (HALF_RAIL, back),
+            (-HALF_RAIL, back),
+        ]
+        .map(|(x, z)| frame.project_point(Vec3::new(x, y, z)));
+        edge.iter().all(|p| p.is_finite()).then_some(edge)
+    }
+
+    // Always use the mounting opening, even behind a visible side panel.
+    // The rear is ordered from the perspective of someone facing the back.
+    pub(crate) fn annotations(
+        self,
+        camera: Camera,
+        viewport: (u32, u32),
+        size: u8,
+    ) -> [Vec<[Vec2; 4]>; 2] {
+        let frame = Projection::new(self.0, camera, viewport);
+        let front = rail_depth(size);
+        let back = rear_depth(size);
+        [
+            frame.rows(size, [-HALF_RAIL, front], [HALF_RAIL, front]),
+            frame.rows(size, [HALF_RAIL, back], [-HALF_RAIL, back]),
+        ]
+    }
+}
+
+const HALF_RAIL: f32 = 0.2413;
+
+// The shallow wall models have a rear mounting bracket, not a second
+// numbered upright. The standing models have a 740 mm rail separation.
+fn rear_depth(size: u8) -> f32 {
+    if size <= 12 { -0.414 } else { -0.790 }
+}
+
+fn rail_depth(size: u8) -> f32 {
+    if size <= 12 { -0.09 } else { -0.05 }
+}
+
+struct Projection {
+    bounds: Bounds,
+    rotation: Mat3,
+    scale: Vec2,
+    offset: Vec2,
+    eye: Vec3,
+}
+
+impl Projection {
+    fn new(bounds: Bounds, camera: Camera, viewport: (u32, u32)) -> Self {
+        let rotation = Camera::rotation(camera.yaw, camera.pitch);
+        let (scale, offset) = bounds.framing(camera, dimensions(viewport, false).0);
+        let eye = bounds.center + rotation.transpose() * Vec3::Z * (3.5 * bounds.span);
+        Self {
+            bounds,
+            rotation,
+            scale,
+            offset,
+            eye,
+        }
+    }
+    fn project_point(&self, point: Vec3) -> Vec2 {
+        let v = self.rotation * ((point - self.bounds.center) / self.bounds.span);
+        Vec2::splat(0.5)
+            + (self.offset + v.truncate() * self.scale / (3.5 - v.z)) * Vec2::new(1., -1.)
+    }
+
+    fn rows(&self, size: u8, left: [f32; 2], right: [f32; 2]) -> Vec<[Vec2; 4]> {
+        let project = |[x, z]: [f32; 2], y: f32| self.project_point(Vec3::new(x, y, z));
+        (0..size)
+            .map(|row| {
+                let bottom = (f32::from(row) - 0.5) * UNIT;
+                let top = (f32::from(row) + 0.5) * UNIT;
+                [
+                    project(left, top),
+                    project(right, top),
+                    project(right, bottom),
+                    project(left, bottom),
+                ]
+            })
+            .collect()
+    }
+}
+
 fn rail_labels(frame: &Mesh, size: u8) -> Result<Vec<f32>> {
-    let front = if size <= 12 { -0.09 } else { -0.05 };
+    let front = rail_depth(size);
     let mut candidates = frame.parts.iter().filter_map(|part| {
         // A numbered U has one quad on each front rail. Require the complete
         // repeated pattern so a nearby flange cannot become a mounting datum.
@@ -114,19 +268,7 @@ impl Mesh {
             && (model.name.to_ascii_lowercase().contains("siem")
                 || model.id.to_ascii_lowercase().contains("siem"));
         if (server || siem) && connectors_behind(&mesh)? {
-            let axis = 2. * Bounds::new(&mesh)?.center.z;
-            let turn = |p: &mut [f32; 3]| {
-                p[0] = -p[0];
-                p[2] = axis - p[2];
-            };
-            for vertex in mesh.parts.iter_mut().flat_map(|p| &mut p.vertices) {
-                turn(&mut vertex.p);
-                vertex.n[0] = -vertex.n[0];
-                vertex.n[2] = -vertex.n[2];
-            }
-            for marker in &mut mesh.markers {
-                turn(&mut marker.p);
-            }
+            mesh.turn_about_y(2. * Bounds::new(&mesh)?.center.z);
         }
         Ok(mesh)
     }
@@ -184,9 +326,21 @@ impl Mesh {
         self.front_at(u, 1600)
     }
     pub(crate) fn front_at(&self, u: u8, width: u32) -> Result<RgbaImage> {
+        self.render_side(u, width, false, false)
+    }
+    // The catalog loads original meshes, while installed servers already
+    // face their connectors towards the rails. Inspect the actual mesh.
+    pub(crate) fn property_front(&self, u: u8, server: bool) -> Result<RgbaImage> {
+        self.side_at(u, 768, server && !connectors_behind(self)?)
+    }
+    pub(crate) fn side_at(&self, u: u8, width: u32, back: bool) -> Result<RgbaImage> {
+        self.render_side(u, width, back, true)
+    }
+    fn render_side(&self, u: u8, width: u32, back: bool, transparent: bool) -> Result<RgbaImage> {
         let height = (width as f32 * f32::from(u) * UNIT / 0.4826 * 1.09).ceil() as u32;
         let camera = Camera {
-            yaw: 0.,
+            transparent,
+            yaw: if back { std::f32::consts::PI } else { 0. },
             pitch: 0.,
             ..Default::default()
         };
@@ -196,6 +350,20 @@ impl Mesh {
             image::imageops::crop_imm(&frame, w * 4 / 100, h * 7 / 100, w * 92 / 100, h * 86 / 100)
                 .to_image(),
         )
+    }
+    fn turn_about_y(&mut self, twice_center_z: f32) {
+        let turn = |p: &mut [f32; 3]| {
+            p[0] = -p[0];
+            p[2] = twice_center_z - p[2];
+        };
+        for vertex in self.parts.iter_mut().flat_map(|p| &mut p.vertices) {
+            turn(&mut vertex.p);
+            vertex.n[0] = -vertex.n[0];
+            vertex.n[2] = -vertex.n[2];
+        }
+        for marker in &mut self.markers {
+            turn(&mut marker.p);
+        }
     }
     pub fn rack(game: &Path, u: u8, hq: bool) -> Result<Self> {
         let key = match u {
@@ -207,21 +375,46 @@ impl Mesh {
             _ => anyhow::bail!("Unknown rack"),
         };
         let mut frame = Self::vanilla_quality(game, Preview::Render(key), hq)?;
-        // Both 450 mm wall cabinets have the front rails at the other end.
-        if u <= 12 {
-            for v in frame.parts.iter_mut().flat_map(|p| &mut p.vertices) {
-                v.p[0] = -v.p[0];
-                v.p[2] = -0.45 - v.p[2];
-                v.n[0] = -v.n[0];
-                v.n[2] = -v.n[2];
-            }
-        }
+        // Standing cabinets run cables along the native rear uprights. Rotate the
+        // housing around the midpoint of the rails to keep the mounting plane fixed.
+        // The wall models use their original shallow bracket datum.
+        let axis = if u <= 12 {
+            -0.45
+        } else {
+            rail_depth(u) + rear_depth(u)
+        };
+        frame.turn_about_y(axis);
         // Move the entire cabinet rigidly so the U1 label is at y=0.
         let first = rail_labels(&frame, u)?[0];
         for v in frame.parts.iter_mut().flat_map(|p| &mut p.vertices) {
             v.p[1] -= first;
         }
         Ok(frame)
+    }
+    // The side sheets are baked into the same surface as the rails. Omit
+    // triangles entirely within the outer skin only, before mounting devices.
+    pub(crate) fn open_sides(&mut self, size: u8) -> Result<()> {
+        let edge = if size <= 12 { 0.296 } else { 0.393 };
+        let mut removed = [0.; 2];
+        for part in &mut self.parts {
+            let mut kept = Vec::with_capacity(part.ids.len());
+            for tri in part.ids.chunks_exact(3) {
+                let [a, b, c] = [0, 1, 2].map(|i| Vec3::from_array(part.vertices[tri[i]].p));
+                let sign = a.x.signum();
+                if [a, b, c].iter().all(|p| p.x * sign >= edge) {
+                    removed[usize::from(sign > 0.)] += (b - a).cross(c - a).x.abs() * 0.5;
+                } else {
+                    kept.extend_from_slice(tri);
+                }
+            }
+            part.ids = kept;
+        }
+        self.parts.retain(|p| !p.ids.is_empty());
+        ensure!(
+            removed.iter().all(|area| *area > size as f32 * 0.022),
+            "Unrecognized side panels"
+        );
+        Ok(())
     }
     fn check_capacity(&self, extra: &[Part]) -> Result<()> {
         let parts = self.parts.iter().chain(extra);
@@ -263,7 +456,7 @@ impl Mesh {
             part.slots.clone_from(&slots);
             for v in &mut part.vertices {
                 v.p[1] += lift;
-                v.p[2] -= if size >= 24 { 0.05 } else { 0.09 };
+                v.p[2] += rail_depth(size);
             }
         }
         self.parts.extend(mesh.parts);
@@ -363,6 +556,109 @@ fn rack_fronts() -> Result<()> {
 #[cfg(test)]
 #[test]
 #[ignore = "Installed Uptime, synthetic in-memory previews only"]
+fn rack_template_stack() -> Result<()> {
+    let path = std::env::var("NORYX_TEST_GAME")?;
+    let game = Path::new(&path);
+    let mut scene = Mesh::template();
+    let tray = Preview::Render("mpo_tray_1u6");
+    scene.mount(
+        Mesh::vanilla_quality(game, tray, true)?,
+        vec![44, 47],
+        48,
+        1,
+    )?;
+    let bounds = scene.rack_geometry()?.0;
+    assert!((bounds.center.y - 45.5 * UNIT).abs() < 0.01);
+    assert!((bounds.half.y * bounds.span * 2. - 4. * UNIT).abs() < 0.012);
+    let image = scene.render(Camera::default(), false, (720, 480))?;
+    assert!(image.pixels().any(|p| p[0] > 80));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Installed Uptime, synthetic in-memory previews only"]
+fn rack_side_panels() -> Result<()> {
+    let game = std::env::var("NORYX_TEST_GAME")?;
+    for u in [4, 12, 24, 42, 48] {
+        let mut mesh = Mesh::rack(Path::new(&game), u, true)?;
+        let before: usize = mesh.parts.iter().map(|p| p.ids.len()).sum();
+        if u >= 24 {
+            // The repeating cable fingers add dense geometry outside both uprights.
+            // Compare equivalent strips at each rail, excluding the side sheets.
+            let channel_points = |rail: f32| {
+                mesh.parts
+                    .iter()
+                    .flat_map(|p| &p.vertices)
+                    .filter(|v| {
+                        (0.285..0.392).contains(&v.p[0].abs()) && (v.p[2] - rail).abs() < 0.20
+                    })
+                    .count()
+            };
+            let front = channel_points(rail_depth(u));
+            let back = channel_points(rear_depth(u));
+            eprintln!("{u}U cable channel geometry: {front} connector side, {back} opposite");
+            assert!(front > back, "Cable channels are on the wrong side of {u}U");
+        }
+        let rear = rear_depth(u);
+        let rail_points = mesh
+            .parts
+            .iter()
+            .flat_map(|p| &p.vertices)
+            .filter(|v| (v.p[0].abs() - 0.24).abs() < 0.055 && (v.p[2] - rear).abs() < 0.001)
+            .count();
+        assert!(rail_points > 100, "unrecognized rear datum for {u}U");
+        let rails = rail_labels(&mesh, u)?;
+        mesh.open_sides(u)?;
+        let after: usize = mesh.parts.iter().map(|p| p.ids.len()).sum();
+        assert!(after < before && after > 0);
+        assert_eq!(rail_labels(&mesh, u)?, rails);
+        let frame = mesh.rack_geometry()?;
+        for degrees in [30., 45., 130., -30., -45., -130.] {
+            let camera = Camera {
+                yaw: f32::to_radians(degrees),
+                ..Camera::default()
+            };
+            let [front, back] = frame.annotations(camera, (1280, 920), u);
+            assert_eq!(front.len(), usize::from(u));
+            assert_eq!(front.len(), back.len());
+            if degrees.abs() <= 45. {
+                assert_eq!(frame.project(camera, (1280, 920), u), front);
+            }
+        }
+        eprintln!(
+            "{u}U: {} side triangles hidden, {} retained",
+            (before - after) / 3,
+            after / 3
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+impl Mesh {
+    // Match surfaces to 0.01 mm, ignoring material boundaries and draw order.
+    pub(crate) fn geometry_signature(&self) -> Vec<[[i32; 3]; 3]> {
+        let mut triangles = Vec::new();
+        for part in &self.parts {
+            for tri in part.ids.chunks_exact(3) {
+                let mut points = [0, 1, 2].map(|i| {
+                    part.vertices[tri[i]]
+                        .p
+                        .map(|v| (v * 100000.).round() as i32)
+                });
+                points.sort_unstable();
+                triangles.push(points);
+            }
+        }
+        triangles.sort_unstable();
+        triangles
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Installed rack assembly"]
 fn rack_assembly() -> Result<()> {
     let game = std::env::var("NORYX_TEST_GAME")?;
     let root = std::env::var("NORYX_TEST_ROOT")?;
@@ -442,6 +738,36 @@ fn rack_assembly() -> Result<()> {
             "{u}U: checked all {} label centres and upper 4U span",
             labels.len()
         );
+        if u == 24 || u == 42 {
+            let switch = p
+                .models
+                .iter()
+                .find(|m| m.category == "Switch" && m.units == Some(1) && m.preview().is_some())
+                .context("No switch")?;
+            rack.mount(
+                Mesh::hardware(switch, Some(Path::new(&game)), true, 0)?,
+                vec![u - 2],
+                u,
+                1,
+            )?;
+
+            if let Ok(dir) = std::env::var("NORYX_TEST_RACK_RENDER") {
+                for (face, yaw) in [("front", -0.34), ("rear", 2.80)] {
+                    let path = Path::new(&dir).join(format!("{u}-{face}.png"));
+                    ensure!(!path.exists(), "Existing rack inspection image");
+                    rack.render(
+                        Camera {
+                            yaw,
+                            pitch: 0.11,
+                            ..Default::default()
+                        },
+                        false,
+                        (520, 740),
+                    )?
+                    .save(path)?;
+                }
+            }
+        }
         let image = rack.render(Camera::default(), false, (500, 800))?;
         assert!(image.pixels().any(|v| v[0] > 80));
         eprintln!("GPU {}", rack.accelerated());

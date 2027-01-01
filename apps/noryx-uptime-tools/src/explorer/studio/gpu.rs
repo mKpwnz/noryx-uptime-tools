@@ -297,12 +297,14 @@ pub(super) struct Scene {
 }
 impl Scene {
     pub fn new(mesh: &Mesh) -> Result<Self> {
-        let bounds = Bounds::new(mesh)?;
+        Self::with_bounds(mesh, Bounds::new(mesh)?)
+    }
+    pub(super) fn with_bounds(mesh: &Mesh, bounds: Bounds) -> Result<Self> {
         let device = Device::shared()?;
         let gpu = &device.gpu;
         let uniform = gpu.create_buffer(&w::BufferDescriptor {
             label: Some("Camera"),
-            size: 80,
+            size: 96,
             usage: w::BufferUsages::UNIFORM | w::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -403,14 +405,23 @@ impl Scene {
         })
     }
     pub fn render(&mut self, cam: Camera, size: (u32, u32)) -> Result<RgbaImage> {
+        self.draw(cam, size, self.bounds.framing(cam, size), None)
+    }
+    pub(super) fn draw(
+        &mut self,
+        cam: Camera,
+        size: (u32, u32),
+        (scale, offset): (glam::Vec2, glam::Vec2),
+        preview_slot: Option<u8>,
+    ) -> Result<RgbaImage> {
         let device = self.device;
         let gpu = &device.gpu;
         let rotation = Camera::rotation(cam.yaw, cam.pitch);
-        let (scale, offset) = self.bounds.framing(cam, size);
         let mut camera = rotation
             .to_cols_array_2d()
             .map(|v| [v[0], v[1], v[2], 0.])
             .concat();
+        camera.extend(cam.offset.extend(0.).to_array());
         let factor = Target::factor(size);
         camera.extend([
             scale.x,
@@ -438,7 +449,7 @@ impl Scene {
                     view: &target.color,
                     resolve_target: Some(&target.lit),
                     ops: w::Operations {
-                        load: w::LoadOp::Clear(w::Color::BLACK),
+                        load: w::LoadOp::Clear(w::Color::TRANSPARENT),
                         store: w::StoreOp::Discard,
                     },
                 })],
@@ -456,14 +467,16 @@ impl Scene {
             pass.set_pipeline(&device.pipeline);
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.set_index_buffer(self.indices.slice(..), w::IndexFormat::Uint32);
-            for (range, group, slots) in &self.draws {
+            // The final draw is the full-screen studio backdrop.
+            let count = self.draws.len() - usize::from(cam.transparent || preview_slot.is_some());
+            for (range, group, slots) in &self.draws[..count] {
                 pass.set_bind_group(0, group, &[]);
                 for &slot in slots {
-                    let first = u32::from(slot);
+                    let first = u32::from(slot) + u32::from(preview_slot.unwrap_or(0));
                     pass.draw_indexed(range.clone(), 0, first..first + 1);
                 }
             }
-            if cam.markers {
+            if cam.markers && preview_slot.is_none() {
                 pass.draw_indexed(self.markers.clone(), 0, 0..1);
             }
         }

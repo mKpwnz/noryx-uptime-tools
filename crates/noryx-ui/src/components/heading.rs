@@ -14,10 +14,14 @@ impl Theme {
             .flex_col()
             .gap_1()
             .child(
-                ui.label(title, TEXT, FONT_HEADING)
+                ui.label(title, TEXT, if ui.islands { 19. } else { FONT_HEADING })
+                    .when(ui.islands, |value| value.line_height(px(24.)).truncate())
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .child(ui.label(subtitle, MUTED, FONT_META))
+            .child(
+                ui.label(subtitle, MUTED, if ui.islands { 13. } else { FONT_META })
+                    .when(ui.islands, |value| value.line_height(px(17.)).truncate()),
+            )
     }
     pub fn section_title(&self, title: &str, count: usize, action: Option<Control>) -> Div {
         let ui = *self;

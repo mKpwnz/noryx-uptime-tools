@@ -153,7 +153,14 @@ impl Manager {
                     if this.activity_id != serial || this.operation.is_none() {
                         return false;
                     }
+                    let previous = this.activity.current;
                     this.activity.accept(&message);
+                    if this.activity.current != previous {
+                        let scroll = &this.scrolls[scrollbars::Area::Tasks as usize];
+                        if scroll.has_vertical_overflow() {
+                            scroll.scroll_to_end();
+                        }
+                    }
                     cx.notify();
                     true
                 });
@@ -196,7 +203,7 @@ impl Manager {
         for change in self.editor_change_labels() {
             changes = changes.child(ui.label(change, TEXT, noryx_ui::FONT_SMALL).py_1());
         }
-        for id in self.additions.iter().take(5) {
+        for id in &self.additions {
             changes = changes.child(
                 ui.label(
                     format!("+ {}", pretty_id(id)),
@@ -206,7 +213,7 @@ impl Manager {
                 .py_1(),
             );
         }
-        for id in self.removals.iter().take(5) {
+        for id in &self.removals {
             changes = changes.child(
                 ui.label(
                     format!("− {}", pretty_id(id)),
@@ -216,13 +223,7 @@ impl Manager {
                 .py_1(),
             );
         }
-        if self.additions.len() > 5 || self.removals.len() > 5 {
-            changes = changes.child(ui.meta(format!(
-                "{} additions · {} removals in total",
-                self.additions.len(),
-                self.removals.len()
-            )));
-        }
+
         changes
     }
 
@@ -260,34 +261,39 @@ impl Manager {
             Operation::Review => "Validate the planned changes before creating a new variant.",
             Operation::Save => "Create a separate variant, verified backup and migration receipt.",
         };
-        let mut summary = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(ui.label("SUMMARY", MUTED, noryx_ui::FONT_SMALL))
-            .child(ui.label(description, TEXT, noryx_ui::FONT_META));
-        if matches!(
+        let mut summary = div().flex().flex_col().gap_1();
+        let rack = matches!(
             operation,
             Operation::RackInspect | Operation::RackReview | Operation::RackSave
-        ) {
+        ) || (matches!(operation, Operation::Upgrade) && self.page == Page::Rack);
+        if rack {
             summary = summary.child(self.placement_summary_header());
             if let Some(snapshot) = self.planner.placement_entry(&self.discovery.saves) {
-                summary = summary
-                    .child(ui.meta(snapshot.thread_name.clone()))
-                    .child(ui.label(snapshot.name.clone(), TEXT, FONT_BODY));
+                summary = summary.child(
+                    ui.meta(format!(
+                        "{} / {}",
+                        snapshot.thread_name.trim_start_matches("[BETA] "),
+                        save_name(snapshot)
+                    ))
+                    .truncate(),
+                );
             }
         }
-        if matches!(
-            operation,
-            Operation::Read | Operation::Review | Operation::Save | Operation::Upgrade
-        ) && let Some(entry) = self.discovery.saves.iter().find(|entry| {
-            Some(&entry.path)
-                == self
-                    .pending_save
-                    .as_ref()
-                    .or(self.selected_save.as_ref())
-                    .or(self.legacy_source.as_ref())
-        }) {
+        summary = summary.child(ui.meta(description));
+        if !rack
+            && matches!(
+                operation,
+                Operation::Read | Operation::Review | Operation::Save | Operation::Upgrade
+            )
+            && let Some(entry) = self.discovery.saves.iter().find(|entry| {
+                Some(&entry.path)
+                    == self
+                        .pending_save
+                        .as_ref()
+                        .or(self.selected_save.as_ref())
+                        .or(self.legacy_source.as_ref())
+            })
+        {
             summary = summary
                 .child(
                     ui.label(save_name(entry), TEXT, noryx_ui::FONT_BODY)
@@ -325,6 +331,27 @@ impl Manager {
         summary
     }
 
+    const ACTIVITY_TITLE_HEIGHT: f32 = 28.;
+    pub(super) fn activity_height(
+        operation: Option<Operation>,
+        steps: usize,
+        viewport: Size<Pixels>,
+    ) -> f32 {
+        let rows = steps as f32 * 32.;
+        let summary = match operation {
+            Some(Operation::Save | Operation::Review) => 192.,
+            Some(
+                Operation::Read | Operation::Upgrade | Operation::RackSave | Operation::RackReview,
+            ) => 102.,
+            Some(Operation::RackInspect) => 78.,
+            Some(Operation::Update) => 80.,
+            _ => 44.,
+        };
+        (Self::ACTIVITY_TITLE_HEIGHT + summary + rows + 72.)
+            .min(616.)
+            .min((f32::from(viewport.height) - 112.).max(156.))
+    }
+
     pub(super) fn activity_body(
         &self,
         viewport: Size<Pixels>,
@@ -334,90 +361,102 @@ impl Manager {
             return div().id("loading-overlay");
         };
         let ui = self.ui;
+        let plan = &self.activity;
+        let count = plan.steps.len();
+        let height = Self::activity_height(Some(operation), count, viewport);
         let summary = div()
             .id("activity-summary-scroll")
             .overflow_y_scroll()
             .debug_selector(|| "activity-summary-content".into())
-            .p_3()
             .child(self.activity_summary(operation));
-        let tasks = div()
+        let mut tasks = div()
             .id("activity-tasks-scroll")
             .overflow_y_scroll()
-            .debug_selector(|| "activity-tasks-content".into())
-            .p_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .mb_2()
-                    .child(ui.label("TO DO", MUTED, noryx_ui::FONT_SMALL))
-                    .child(
-                        ui.meta(format!(
-                            "{} / {} complete",
-                            self.activity.current,
-                            self.activity.steps.len()
-                        ))
-                        .text_size(px(noryx_ui::FONT_SMALL)),
-                    ),
-            )
-            .child(ui.checklist(&self.activity));
-        let task_height = self.activity.steps.len() as f32 * 34. + 140.;
-        let changes = if matches!(operation, Operation::Review | Operation::Save) {
-            self.editor_change_labels().len()
-                + self.additions.len().min(5)
-                + self.removals.len().min(5)
-        } else {
-            0
-        };
-        let summary_height = 184. + changes.min(16) as f32 * 34.;
-        let height = task_height
-            .max(summary_height)
-            .clamp(300., 600.)
-            .min((viewport.height / px(1.) - 180.).max(120.));
+            .debug_selector(|| "activity-tasks-content".into());
+        let row_height = if height < 360. && count > 4 { 28. } else { 32. };
+        for (i, (_, title)) in plan.steps.iter().enumerate() {
+            let active = i == plan.current;
+            let done = i < plan.current;
+            let line = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(row_height))
+                .when(done, |row| {
+                    row.child(
+                        svg()
+                            .path(noryx_ui::icons::IconName::Check.path())
+                            .size(px(16.))
+                            .text_color(rgb(0x2ccc88)),
+                    )
+                })
+                .when(active, |row| row.child(ui.spinner()))
+                .when(!done && !active, |row| {
+                    row.child(
+                        div()
+                            .size(px(12.))
+                            .mx(px(2.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(ui.rgb(MUTED)),
+                    )
+                })
+                .child(ui.label(*title, if active || done { TEXT } else { MUTED }, FONT_BODY));
+            tasks = tasks.child(div().rounded(px(4.)).px_2().child(line).when(active, |v| {
+                v.bg(ui.rgb(ACCENT_BG)).child(
+                    div()
+                        .id("step-detail")
+                        .ml(px(24.))
+                        .h(px(40.))
+                        .overflow_y_scroll()
+                        .child(
+                            ui.label(plan.detail.clone(), TEXT, 13.)
+                                .line_height(px(18.)),
+                        ),
+                )
+            }));
+        }
+        if count == 0 {
+            tasks = tasks.child(ui.meta(plan.detail.clone()));
+        }
+        let task_height = (count as f32 * row_height + 64.).min(height - 88.);
         div()
             .id("loading-overlay")
             .debug_selector(|| "loading-overlay".into())
             .h(px(height))
             .flex()
-            .gap_2()
+            .flex_col()
             .child(
-                ui.island()
-                    .w(relative(0.4))
+                div()
+                    .h(px(Self::ACTIVITY_TITLE_HEIGHT))
+                    .debug_selector(|| "activity-title".into())
                     .flex_none()
-                    .min_w_0()
                     .flex()
-                    .child(self.scroller(scrollbars::Area::Summary, summary, cx)),
+                    .items_center()
+                    .gap_2()
+                    .when(count == 0, |v| v.child(ui.spinner()))
+                    .child(
+                        ui.label(operation.title(), TEXT, 18.)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .when(count > 0, |v| {
+                        v.child(ui.meta(format!("{} of {} complete", plan.current, count)))
+                    }),
             )
+            .child(div().flex().flex_1().min_h_0().pb_2().child(self.scroller(
+                scrollbars::Area::Summary,
+                summary,
+                cx,
+            )))
             .child(
                 ui.island()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
                     .flex()
+                    .h(px(task_height))
+                    .flex_none()
+                    .p_3()
                     .child(self.scroller(scrollbars::Area::Tasks, tasks, cx)),
             )
-    }
-}
-
-impl Ui {
-    pub(super) fn checklist(&self, plan: &crate::progress::Checklist) -> noryx_ui::TaskList {
-        noryx_ui::TaskList::new(
-            "activity-steps",
-            plan.steps
-                .iter()
-                .enumerate()
-                .map(|(index, (_, title))| noryx_ui::TaskItem {
-                    label: (*title).into(),
-                    status: if index < plan.current {
-                        noryx_ui::TaskStatus::Complete
-                    } else if index == plan.current {
-                        noryx_ui::TaskStatus::Active
-                    } else {
-                        noryx_ui::TaskStatus::Pending
-                    },
-                }),
-        )
-        .activity(plan.detail.clone())
     }
 }

@@ -46,9 +46,11 @@ fn direct_update_navigation_preserves_caption_space_and_opens_the_update_page(
             .expect("Global status bar");
         let source = cx.debug_bounds("source-update").unwrap();
         assert!(
-            settings.right() <= update.left()
-                && update.right() <= source.left()
-                && source.right() <= caption.left()
+            source.right() <= settings.left()
+                && settings.right() <= caption.left()
+                && update.top() >= bar.top()
+                && update.bottom() <= bar.bottom()
+                && update.right() <= px(width)
         );
         assert!(
             caption.right() <= px(width),

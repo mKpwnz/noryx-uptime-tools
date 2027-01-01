@@ -1,6 +1,9 @@
 //! Offscreen hardware rendering with a bounded software fallback.
 mod gpu;
+mod hologram;
+pub(crate) use hologram::Hologram;
 mod rack;
+pub(crate) use rack::RackGeometry;
 mod schematic;
 mod vanilla;
 use glam::{Mat3, Vec2, Vec3};
@@ -43,6 +46,8 @@ pub struct Camera {
     pub pitch: f32,
     pub zoom: f32,
     pub markers: bool,
+    pub transparent: bool,
+    pub offset: Vec3,
     pub pan: [f32; 2],
     pub framing: Option<[f32; 2]>,
 }
@@ -53,6 +58,8 @@ impl Default for Camera {
             pitch: 0.173,
             zoom: 1.,
             markers: false,
+            transparent: false,
+            offset: Vec3::ZERO,
             pan: [0.; 2],
             framing: None,
         }
@@ -60,6 +67,7 @@ impl Default for Camera {
 }
 impl Camera {
     pub fn fit(&mut self) {
+        self.offset = Vec3::ZERO;
         self.zoom = 1.;
         self.pan = [0.; 2];
         self.framing = None;
@@ -69,10 +77,12 @@ impl Camera {
         self.yaw = (self.yaw - dx * 0.006) % std::f32::consts::TAU;
         self.pitch = (self.pitch + dy * 0.006) % std::f32::consts::TAU;
     }
+
     fn rotation(yaw: f32, pitch: f32) -> Mat3 {
         Mat3::from_rotation_x(pitch) * Mat3::from_rotation_y(-yaw)
     }
 }
+#[derive(Clone, Copy)]
 struct Bounds {
     center: Vec3,
     span: f32,
@@ -83,10 +93,12 @@ impl Bounds {
         let mut lo = Vec3::splat(f32::MAX);
         let mut hi = Vec3::splat(f32::MIN);
         for part in &mesh.parts {
+            // A standalone template may start high above U1 without a cabinet.
+            let min_y = f32::from(*part.slots.iter().min().unwrap_or(&0)) * rack::UNIT;
             let max_y = f32::from(*part.slots.iter().max().unwrap_or(&0)) * rack::UNIT;
             for v in &part.vertices {
                 let point = Vec3::from_array(v.p);
-                lo = lo.min(point);
+                lo = lo.min(point + Vec3::Y * min_y);
                 hi = hi.max(point + Vec3::Y * max_y);
             }
         }
@@ -335,6 +347,7 @@ impl Mesh {
         }
         self.cpu_render(cam, quick, viewport)
     }
+    #[cfg(test)]
     pub fn accelerated(&self) -> bool {
         // A frame in flight must never block the UI thread.
         self.scene
@@ -347,17 +360,37 @@ impl Mesh {
     }
     fn cpu_render(&self, cam: Camera, quick: bool, viewport: (u32, u32)) -> Result<RgbaImage> {
         let (output, (w, h)) = dimensions(viewport, quick);
+        let bounds = Bounds::new(self)?;
+        let pixels = self.raster(cam, bounds, (w, h), bounds.framing(cam, (w, h)), None)?;
+        if output == (w, h) {
+            Ok(pixels)
+        } else {
+            Ok(image::imageops::resize(
+                &pixels,
+                output.0,
+                output.1,
+                image::imageops::FilterType::CatmullRom,
+            ))
+        }
+    }
+
+    fn raster(
+        &self,
+        cam: Camera,
+        bounds: Bounds,
+        (w, h): (u32, u32),
+        (scale, offset): (Vec2, Vec2),
+        preview_slot: Option<u8>,
+    ) -> Result<RgbaImage> {
         let (sy, cy) = cam.yaw.sin_cos();
         let (sp, cp) = cam.pitch.sin_cos();
-        let bounds = Bounds::new(self)?;
-        let (scale, offset) = bounds.framing(cam, (w, h));
         let project = |p: [f32; 3], uv: [f32; 2]| {
             let [x, y, z] = ((Vec3::from_array(p) - bounds.center) / bounds.span).to_array();
             let dz = x * sy + z * cy;
-            let depth = 1. / (3.5 - dz * cp - y * sp);
+            let depth = 1. / (3.5 - dz * cp - y * sp - cam.offset.z).max(0.01);
             Point {
-                x: (x * cy - z * sy) * depth,
-                y: (dz * sp - y * cp) * depth,
+                x: (x * cy - z * sy + cam.offset.x) * depth,
+                y: (dz * sp - y * cp - cam.offset.y) * depth,
                 z: depth,
                 u: uv[0] * depth,
                 v: uv[1] * depth,
@@ -370,7 +403,15 @@ impl Mesh {
             y: h as f32 * (0.5 - offset.y + p.y * scale.y),
             ..p
         };
-        let mut frame = Frame::new(w, h, sy * cy);
+        let mut frame = if cam.transparent || preview_slot.is_some() {
+            Frame {
+                pixels: RgbaImage::new(w, h),
+                depths: vec![0.; (w * h) as usize],
+                budget: 125_000_000,
+            }
+        } else {
+            Frame::new(w, h, sy * cy)
+        };
         for part in &self.parts {
             for &slot in &part.slots {
                 let pts: Vec<_> = part
@@ -378,7 +419,9 @@ impl Mesh {
                     .iter()
                     .map(|v| {
                         let mut position = v.p;
-                        position[1] += f32::from(slot) * rack::UNIT;
+                        // A preview moves the whole stack, preserving relative slots.
+                        position[1] +=
+                            (f32::from(slot) + f32::from(preview_slot.unwrap_or(0))) * rack::UNIT;
                         let mut p = project(position, v.uv);
                         p.tint = v.tint.map(|c| c * p.z);
                         let [nx, ny, nz] = v.n;
@@ -410,24 +453,51 @@ impl Mesh {
                 frame.pin(screen(project(marker.p, [0.; 2])), marker.power);
             }
         }
-        if output == (w, h) {
-            Ok(frame.pixels)
-        } else {
-            Ok(image::imageops::resize(
-                &frame.pixels,
-                output.0,
-                output.1,
-                image::imageops::FilterType::CatmullRom,
-            ))
-        }
+        Ok(frame.pixels)
     }
-    pub fn has_markers(&self) -> bool {
-        !self.markers.is_empty()
+    pub fn marker_count(&self) -> usize {
+        self.markers.len()
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fit_returns_to_center_after_orbit() {
+        let mut cam = Camera::default();
+        cam.orbit(40., 12.);
+        cam.pan = [0.1, 0.2];
+        assert!(cam.framing.is_some());
+        cam.fit();
+        assert_eq!(cam.offset, Vec3::ZERO);
+    }
+    #[test]
+    fn explorer_front_is_transparent_outside_the_model_and_rack_keeps_studio() -> Result<()> {
+        let chassis=Chassis::parse(&serde_json::json!({"envelope":{"half_width_m":0.22,"height_m":0.09,"depth_m":0.54},"physical_nics":2})).unwrap();
+        let mesh = Mesh::schematic(&chassis);
+        let front = Camera {
+            yaw: 0.,
+            pitch: 0.,
+            transparent: true,
+            ..Default::default()
+        };
+        let size = (360, 160);
+        for image in [
+            mesh.cpu_render(front, false, size)?,
+            mesh.render(front, false, size)?,
+        ] {
+            assert_eq!(image.get_pixel(0, 0)[3], 0);
+            assert!(image.pixels().any(|p| p[3] == 255));
+        }
+        for back in [false, true] {
+            let image = mesh.side_at(3, 360, back)?;
+            assert!(image.pixels().any(|p| p[3] == 0));
+            assert!(image.pixels().any(|p| p[3] == 255));
+        }
+        let studio = mesh.render(Camera::default(), false, size)?;
+        assert_eq!(studio.get_pixel(0, 0)[3], 255);
+        Ok(())
+    }
     #[test]
     fn orbit_crosses_the_poles_without_reframing() {
         let mut c = Camera::default();

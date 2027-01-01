@@ -144,11 +144,7 @@ impl Manager {
         self.plan = None;
         self.avatars.clear();
     }
-    pub(super) fn refresh_mod_button(&self, id: &'static str, cx: &Context<Self>) -> Control {
-        self.ui
-            .button(id, "Refresh mod list", false, !self.is_busy())
-            .on_click(cx.listener(|this, _, _, cx| this.refresh_mods(cx)))
-    }
+
     pub(super) fn refresh_mods(&mut self, cx: &mut Context<Self>) {
         if self.is_busy() {
             return;
@@ -222,6 +218,7 @@ impl Manager {
                         match this.page {
                             Page::Explorer => this.scan_explorer(cx),
                             Page::Rack => this.open_racks(cx),
+                            Page::ModManager => this.open_editor_assets(cx),
                             Page::Scenarios => this.load_scenarios(cx),
                             _ => {}
                         }

@@ -15,6 +15,7 @@ struct Receipt {
     name: String,
     path: PathBuf,
     balance: i64,
+    remaining: i64,
     cost: i64,
     prices: BTreeMap<(u64, u8), i64>,
 }
@@ -24,7 +25,8 @@ fn balance_text(units: i64) -> String {
     format!("{}.{:02}", money(Some((cents / 100) as f64)), cents % 100)
 }
 fn sidebar_width_for_map(window: &Window) -> f32 {
-    (f32::from(window.viewport_size().width) * 0.17).clamp(245., 320.)
+    let width = f32::from(window.viewport_size().width);
+    (width * 0.34).clamp(490., 640.).min(width * 0.45)
 }
 #[derive(Default)]
 pub(super) struct State {
@@ -83,10 +85,11 @@ impl State {
         };
     }
     pub(super) fn preview_visible(&self) -> bool {
-        self.source.is_some() && self.step == Step::Components
+        (self.source.is_none() && self.run.is_none())
+            || (self.source.is_some() && self.step == Step::Components)
     }
     pub(super) fn skip(&self, start: u8, fixed: bool) -> bool {
-        fixed || self.excluded.contains(&start)
+        self.source.is_some() && (fixed || self.excluded.contains(&start))
     }
     fn consent(&self) -> bool {
         self.approved && (self.changes.scripts.is_empty() || self.allow_lua)
@@ -97,7 +100,11 @@ impl Planner {
         &self,
         saves: &'a [SaveEntry],
     ) -> Option<&'a SaveEntry> {
-        let path = self.placement.source.as_ref()?;
+        let path = self
+            .placement
+            .candidate
+            .as_ref()
+            .or(self.placement.source.as_ref())?;
         saves.iter().find(|e| &e.path == path)
     }
     pub(in crate::presentation) fn invalidate_targets(&mut self) {
@@ -119,7 +126,33 @@ impl Planner {
         self.placement.busy
     }
 }
+fn matches_run(g: &crate::library::RunGroup, query: &str) -> bool {
+    query.is_empty() || {
+        let terms = format!("{} {} {}", g.display_name(), g.scenario, g.site).to_lowercase();
+        query.split_whitespace().all(|word| terms.contains(word))
+    }
+}
 impl Manager {
+    pub(in crate::presentation) fn filter_placement_search(&mut self, cx: &mut Context<Self>) {
+        let s = &mut self.planner;
+        if s.stage != Stage::Placement || s.placement.busy || s.placement.source.is_some() {
+            return;
+        }
+        let query = s.placement_search.read(cx).value().trim().to_lowercase();
+        if let Some(id) = &s.placement.run
+            && !crate::library::groups(&self.discovery.saves)
+                .iter()
+                .any(|g| &g.id == id && matches_run(g, &query))
+        {
+            s.placement.components(None);
+            s.placement.run = None;
+        }
+        s.scroll[0].scroll_to_start();
+        if s.placement.preview_visible() && !s.scene {
+            self.show_rack_scene(cx);
+        }
+        cx.notify();
+    }
     pub(in crate::presentation) fn placement_summary_header(&self) -> Div {
         let d = self.planner.book.current();
         let p = &self.planner.placement;
@@ -128,15 +161,17 @@ impl Manager {
             .iter()
             .filter(|v| !v.design_only() && !p.excluded.contains(&v.start))
             .count();
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(self.ui.label(d.name.clone(), TEXT, FONT_TITLE))
-            .child(
-                self.ui
-                    .meta(format!("{}U   ·   {} selected per rack", d.size, count)),
+        self.ui
+            .label(
+                format!(
+                    "{}   ·   {}U   ·   {} selected per rack",
+                    d.name, d.size, count
+                ),
+                TEXT,
+                FONT_BODY,
             )
+            .font_weight(FontWeight::SEMIBOLD)
+            .truncate()
     }
     fn select_placement_snapshot(&mut self, source: PathBuf, cx: &mut Context<Self>) {
         if self.is_busy() {
@@ -246,12 +281,8 @@ impl Manager {
             .iter()
             .filter(|slot| !slot.design_only() && !s.placement.excluded.contains(&slot.start))
             .map(|p| {
-                let item = &p.item;
-                ensure!(
-                    s.find(item).is_some(),
-                    "{} is unavailable in this installation. Restore the matching package or exclude this product before continuing.",
-                    item.name
-                );
+                let item=&s.resolve_product(&p.item).ok_or_else(||anyhow::anyhow!(
+"{} has no unique catalog match. Check its source or exclude this product.",p.item.name))?.item;
 
                 Ok(Device {
                     start: p.start,
@@ -262,7 +293,7 @@ impl Manager {
                     package: item.source.clone(),
                     version: item.version.clone(),
                     workshop: item.workshop.unwrap_or_default(),
-                    cassettes: item.cassettes,
+                    cassettes: p.item.cassettes,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -374,7 +405,12 @@ impl Manager {
             return;
         };
         p.busy = true;
-        let (balance, cost, prices) = (review.balance, review.cost, review.prices.clone());
+        let (balance, remaining, cost, prices) = (
+            review.balance,
+            review.remaining,
+            review.cost,
+            review.prices.clone(),
+        );
         p.message = "Creating a separate snapshot and verified backup…".into();
         let progress = self.begin_activity(loading::Operation::RackSave, cx);
         let serial = self.activity_id;
@@ -403,6 +439,7 @@ impl Manager {
                             name: entry.name.clone(),
                             path: entry.path.clone(),
                             balance,
+                            remaining,
                             cost,
                             prices,
                         });
@@ -421,7 +458,7 @@ impl Manager {
         .detach();
         cx.notify();
     }
-    fn placement_summary(&self, window: &Window, cx: &Context<Self>) -> Div {
+    fn placement_summary(&self, window: &Window, footer: Option<Div>, cx: &Context<Self>) -> Div {
         let s = &self.planner;
         let ui = self.ui;
         let design = s.book.current();
@@ -456,7 +493,7 @@ impl Manager {
                 .bg(ui.rgb(SURFACE))
                 .child(self.rack_scale(start, u, false, "order-left"));
             if let Some(slot) = slot {
-                let item = &slot.item.ordered();
+                let item = &s.current_item(&slot.item).ordered();
                 let skip = slot.design_only() || p.excluded.contains(&start);
                 let mut record = |unit: Option<i64>, kept: bool, qty: i64| {
                     let reason = if kept {
@@ -533,9 +570,12 @@ impl Manager {
             } else {
                 456.
             }))
-            .h(px((height - if editing { 240. } else { 370. })
-                .max(216.)
-                .min(36. * f32::from(design.size) + 16.)))
+            .when(editing, |v| v.flex_1().min_h_0())
+            .when(!editing, |v| {
+                v.h(px((height - 370.)
+                    .max(216.)
+                    .min(36. * f32::from(design.size) + 16.)))
+            })
             .bg(ui.rgb(BG))
             .rounded_md()
             .p_2()
@@ -606,7 +646,7 @@ impl Manager {
                             .iter()
                             .filter(|slot| {
                                 !slot.design_only()
-                                    && slot.item.ordered() == item
+                                    && s.current_item(&slot.item).ordered() == item
                                     && p.excluded.contains(&slot.start) == skip
                             })
                             .map(|d| d.start)
@@ -683,10 +723,12 @@ impl Manager {
             return div().flex().gap_2().min_h_0().flex_1()
                 .child(div().debug_selector(||"placement-3d".into()).flex().flex_col().min_w_0().w(relative(0.28)).flex_none().child(self.rack_viewport(cx)))
                 .child(ui.island().flex().flex_col().p_2().child(rack))
-                .child(ui.island().flex().flex_col().gap_2().flex_1().min_w_0().p_3()
-                    .child(ui.label(amount,TEXT,FONT_TITLE).font_weight(FontWeight::SEMIBOLD))
-                    .child(ui.meta("Select products or individual units in the layout. Design-only slots stay untouched."))
-                    .child(s.scroll[1].view(ui.0,scrollbars::Area::RecordFields,div().id("purchase-products").overflow_y_scroll().child(list))));
+.child(div().flex().flex_col().gap_2().flex_1().min_w_0()
+.child(ui.island().flex().flex_col().gap_2().flex_1().min_h_0().p_3()
+.child(ui.label(amount,TEXT,FONT_TITLE).font_weight(FontWeight::SEMIBOLD))
+.child(ui.meta("Select products or individual units in the layout. Design-only slots stay untouched."))
+.child(s.scroll[1].view(ui.0,scrollbars::Area::RecordFields,div().id("purchase-products").overflow_y_scroll().child(list))))
+.children(footer));
         }
         div()
             .flex()
@@ -733,34 +775,93 @@ impl Manager {
         if p.source.is_some() {
             return self.placement_view(window, cx);
         }
+        let card = |key: String, entry: noryx_uptime_ui::EntryCard, selected: bool, beta: bool| {
+            let title = entry.title.trim_start_matches("[BETA] ").to_string();
+            ui.selection(SharedString::from(key), selected)
+                .flex_none()
+                .flex()
+                .flex_col()
+                .px_3()
+                .py_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            ui.label(title, TEXT, FONT_BODY)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .min_w_0()
+                                .flex_1(),
+                        )
+                        .when(beta, |v| v.child(ui.badge("Beta", true)))
+                        .child(ui.label(entry.balance, TEXT, FONT_META).flex_none()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(ui.meta(entry.subtitle).flex_1().truncate())
+                        .when_some(entry.corner_badge, |v, b| v.child(ui.meta(b))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            ui.meta(entry.detail.unwrap_or_default())
+                                .flex_1()
+                                .truncate(),
+                        )
+                        .child(ui.label(
+                            entry.badge,
+                            if entry.badge_accent {
+                                ACCENT_TEXT
+                            } else {
+                                MUTED
+                            },
+                            FONT_SMALL,
+                        )),
+                )
+        };
         let mut runs = div()
             .id("purchase-runs")
             .debug_selector(|| "placement-runs".into())
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_2();
+            .gap_1();
+        let query = s.placement_search.read(cx).value().trim().to_lowercase();
         let mut groups = crate::library::groups(&self.discovery.saves);
         groups.retain(|g| {
             s.placement_beta
                 .is_none_or(|b| g.id.starts_with("beta:") == b)
+                && matches_run(g, &query)
         });
         if groups.is_empty() {
-            runs = runs.child(ui.meta("No savegames found."));
+            runs = runs.child(ui.meta(if query.is_empty() {
+                "No savegames found."
+            } else {
+                "No matching savegames."
+            }));
         }
         for (i, g) in groups.iter().enumerate() {
             let id = g.id.clone();
             runs = runs.child(
-                ui.entry_card(
-                    SharedString::from(format!("rack-run-{i}")),
-                    &super::super::library_view::run_entry(g),
+                card(
+                    format!("rack-run-{i}"),
+                    super::super::library_view::run_entry(g),
                     p.run.as_ref() == Some(&id),
+                    id.starts_with("beta:"),
                 )
                 .debug_selector(move || format!("rack-run-{i}"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.planner.placement.busy
                         && this.planner.placement.run.as_ref() != Some(&id)
                     {
+                        this.close_rack_scene(cx);
                         this.planner.placement = State {
                             run: Some(id.clone()),
                             excluded: std::mem::take(&mut this.planner.placement.excluded),
@@ -779,10 +880,8 @@ impl Manager {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_2();
-        if p.run.is_none() {
-            snapshots = snapshots.child(ui.meta("Choose a savegame first."));
-        }
+            .gap_1();
+        let mut count = 0;
         for (i, e) in self
             .discovery
             .saves
@@ -791,11 +890,13 @@ impl Manager {
             .filter(|(_, e)| p.run.as_ref() == Some(&e.run_key()))
         {
             let path = e.path.clone();
+            count += 1;
             snapshots = snapshots.child(
-                ui.entry_card(
-                    SharedString::from(format!("rack-snapshot-{i}")),
-                    &self.snapshot_card(e),
+                card(
+                    format!("rack-snapshot-{i}"),
+                    self.snapshot_card(e),
                     p.highlighted() == Some(&path),
+                    false,
                 )
                 .debug_selector(move || format!("rack-snapshot-{i}"))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -803,36 +904,97 @@ impl Manager {
                 })),
             );
         }
-        let mut columns = div().flex().gap_2().min_h_0().flex_1();
-        for (title, index, area, content) in [
-            ("Savegames", 0, scrollbars::Area::Summary, runs),
-            ("Snapshots", 3, scrollbars::Area::Components, snapshots),
-        ] {
-            columns = columns.child(
-                ui.island()
+        let width = (f32::from(window.viewport_size().width) - 16.).min(1440.);
+        let heading = |title| {
+            ui.label(title, TEXT, FONT_TITLE)
+                .font_weight(FontWeight::SEMIBOLD)
+                .flex_none()
+        };
+        let panel = || {
+            ui.island()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .min_w_0()
+                .px_3()
+                .pb_3()
+        };
+        let header = || div().flex().items_center().gap_2().flex_none().h(px(48.));
+        let left = panel()
+            .w(px((width * 0.34).clamp(320., 480.)))
+            .flex_none()
+            .child(
+                header()
+                    .child(heading("Savegames"))
+                    .child(div().flex_1())
+                    .child(div().w(px(196.)).child(self.branch_buttons(true, cx))),
+            )
+            .child(
+                div()
+                    .mb_2()
+                    .h(px(32.))
+                    .flex_none()
+                    .debug_selector(|| "placement-search".into())
+                    .child(s.placement_search.clone()),
+            )
+            .child(s.scroll[0].view(ui.0, scrollbars::Area::Summary, runs));
+        let columns = div().flex().gap_2().min_h_0().flex_1().child(left);
+        let Some(group) = groups.iter().find(|g| Some(&g.id) == p.run.as_ref()) else {
+            let d = s.book.current();
+            return columns.child(
+                div()
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_w_0()
-                    .p_2()
-                    .gap_2()
                     .min_h_0()
+                    .min_w_0()
+                    .gap_2()
+                    .debug_selector(|| "placement-overview".into())
+                    .child(self.rack_viewport(cx))
                     .child(
-                        ui.label(title, TEXT, FONT_TITLE)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .p_2(),
-                    )
-                    .when(index == 0, |column| {
-                        column.child(self.branch_buttons(true, cx))
-                    })
-                    .child(s.scroll[index].view(ui.0, area, content)),
+                        ui.island()
+                            .flex()
+                            .items_center()
+                            .p_3()
+                            .gap_2()
+                            .flex_none()
+                            .child(
+                                ui.label(d.name.clone(), TEXT, FONT_TITLE)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .min_w_0()
+                                    .truncate(),
+                            )
+                            .child(
+                                ui.meta(format!("{} / {}U occupied", d.used(), d.size))
+                                    .flex_none(),
+                            )
+                            .child(div().flex_1())
+                            .child(ui.meta("Choose a savegame to see its snapshots.")),
+                    ),
             );
+        };
+        if count == 0 {
+            snapshots = snapshots.child(ui.meta("No snapshots found for this savegame."));
         }
-        self.snapshot_picker(window, columns, cx)
+        let list = panel()
+            .flex_1()
+            .child(
+                header()
+                    .child(heading("Snapshots"))
+                    .child(
+                        ui.meta(group.name.trim_start_matches("[BETA] ").to_owned())
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .child(ui.badge(count.to_string(), false)),
+            )
+            .child(s.scroll[3].view(ui.0, scrollbars::Area::Components, snapshots));
+        columns.child(self.snapshot_picker(count, list, cx))
     }
     fn placement_bill(
         &self,
         balance: i64,
+        remaining: i64,
         cost: i64,
         prices: &BTreeMap<(u64, u8), i64>,
         saved: bool,
@@ -887,7 +1049,7 @@ impl Manager {
             .flex_col()
             .gap_2()
             .child(ui.stat_panels([
-                ("Original balance", balance_text(balance)),
+                ("Available at checkout", balance_text(balance)),
                 (
                     if saved { "Paid" } else { "Hardware cost" },
                     cost_text(cost),
@@ -898,7 +1060,7 @@ impl Manager {
                     } else {
                         "Balance after purchase"
                     },
-                    balance_text(balance - cost),
+                    balance_text(remaining),
                 ),
             ]))
             .child(
@@ -1013,8 +1175,7 @@ impl Manager {
                 );
             }
         }
-        div().absolute().inset_0().flex().items_center().justify_center().occlude().bg(rgba(0x00000088))
-            .child(ui.island().w(px(710.)).max_w_full().p_4().flex().flex_col().gap_2().shadow_lg()
+        div().child(Self::rack_modal(window,ui.island().w(px(710.)).max_w_full().p_4().flex().flex_col().gap_2().shadow_lg()
                 .debug_selector(||"rack-summary".into())
                 .child(ui.label("Review destination racks",TEXT,FONT_HEADING))
                 .child(ui.meta("The next step simulates the purchase in a temporary copy. Nothing will be charged or saved."))
@@ -1024,32 +1185,27 @@ impl Manager {
                     .child(ui.button("close-summary","Back to map",false,true).debug_selector(||"close-summary".into())
                         .on_click(cx.listener(|v,_,_,cx|{v.planner.placement.target_table=false;cx.notify();})))
                     .child(ui.button("review-placement","Check fit & cost",true,p.consent() && !p.chosen.is_empty())
-                        .debug_selector(||"review-placement".into()).on_click(cx.listener(|v,_,_,cx|v.review_placement(cx))))))
+                        .debug_selector(||"review-placement".into()).on_click(cx.listener(|v,_,_,cx|v.review_placement(cx)))))))
     }
     pub(super) fn placement_steps(&self, window: &Window) -> Div {
         let ui = self.ui;
         let p = &self.planner.placement;
-        if p.source.is_none() {
-            return ui
-                .island()
-                .p_3()
-                .flex()
-                .items_center()
-                .child(ui.meta("Select snapshot"));
-        }
-        let mut steps = ui.island().flex().items_center().gap_3().p_3().flex_none();
+        let mut steps = div().flex().items_center().gap_2().flex_none();
         let saved = p.receipt.is_some();
-        let phase = if saved || p.review.is_some() {
-            3
+        let phase = if p.source.is_none() {
+            0
+        } else if saved || p.review.is_some() {
+            4
         } else {
             match p.step {
-                Step::Components => 0,
-                Step::Permissions => 1,
-                Step::Racks => 2,
+                Step::Components => 1,
+                Step::Permissions => 2,
+                Step::Racks => 3,
             }
         };
-        let width = f32::from(window.viewport_size().width) - 570.;
+        let compact = f32::from(window.viewport_size().width) < 1150.;
         for (n, title) in [
+            "Snapshot",
             "Components",
             "Permissions",
             "Racks",
@@ -1058,6 +1214,14 @@ impl Manager {
         .into_iter()
         .enumerate()
         {
+            if compact && n != phase {
+                continue;
+            }
+            if compact {
+                steps = steps.child(ui.meta(format!("{} of 5", phase + 1)));
+            } else if n > 0 {
+                steps = steps.child(ui.meta("›"));
+            }
             let active = n == phase;
             let complete = n < phase || saved;
             let color = if active || complete {
@@ -1105,8 +1269,7 @@ impl Manager {
                     ),
             );
         }
-        if width > 745.
-            && phase < 3
+        if phase < 4
             && let Some(balance) = p.balance
         {
             steps = steps
@@ -1192,7 +1355,7 @@ impl Manager {
                     .child(ui.meta(run))
                     .child(ui.label(result.name.clone(),TEXT,FONT_SECTION).font_weight(FontWeight::SEMIBOLD))
                     .child(ui.meta(filename)))
-                .child(self.placement_bill(result.balance,result.cost,&result.prices,true))
+                .child(self.placement_bill(result.balance,result.remaining,result.cost,&result.prices,true))
                 .child(ui.meta("Original backup verified   ·   Purchase receipt saved")));
             footer = footer
                 .child(
@@ -1260,7 +1423,13 @@ impl Manager {
                                     ),
                             ),
                     )
-                    .child(self.placement_bill(review.balance, review.cost, &review.prices, false))
+                    .child(self.placement_bill(
+                        review.balance,
+                        review.remaining,
+                        review.cost,
+                        &review.prices,
+                        false,
+                    ))
                     .child(
                         div().flex().child(
                             ui.button(
@@ -1280,7 +1449,9 @@ impl Manager {
                             })),
                         ),
                     )
-                    .when(p.details, |v| v.child(self.placement_summary(window, cx))),
+                    .when(p.details, |v| {
+                        v.child(self.placement_summary(window, None, cx))
+                    }),
             );
             footer = footer
                 .child(
@@ -1325,12 +1496,11 @@ impl Manager {
                         })),
                 )
                 .child(
-                    ui.meta(if p.source.is_none() {
-                        "Choose a savegame and snapshot.".to_owned()
-                    } else {
-                        format!("{count} devices per rack")
-                    })
-                    .flex_1(),
+                    div()
+                        .flex_1()
+                        .when(f32::from(window.viewport_size().width) >= 1200., |v| {
+                            v.child(ui.meta(format!("{count} devices per rack")))
+                        }),
                 )
                 .child(
                     ui.button(
@@ -1348,11 +1518,13 @@ impl Manager {
                 );
             return page
                 .when(!p.message.is_empty(), |el| el.child(body))
-                .child(self.placement_summary(window, cx))
-                .child(footer);
+                .child(self.placement_summary(window, Some(footer.h(px(56.))), cx));
         } else if p.step == Step::Permissions {
             body=body.child(ui.label("Permissions for the new snapshot",TEXT,FONT_HEADING).mb_2())
                 .child(ui.meta("Changes apply to one new snapshot only. Your original and global mod selection stay unchanged.").mb_3());
+            if p.changes.cable_advisories > 0 {
+                body=body.child(noryx_ui::catalog::controls::alert::Alert::warning("cable-depth",format!("The SDK reports {} shallow cable guides in Rack Utilities. Some MPO cables may bend back on themselves. The package passed validation and placement can continue.",p.changes.cable_advisories)).title("Cable clearance").mb_2());
+            }
             if p.changes.lines.is_empty() {
                 body = body.child(ui.meta("No mod updates required.").mb_2());
             }
@@ -1605,6 +1777,75 @@ impl Manager {
 mod picker_test {
     use super::{Catalog, Item, Page, PathBuf, Product, Stage, discovery, mod_index};
     #[gpui::test]
+    fn placement_responsive_layout(cx: &mut gpui::TestAppContext) {
+        use gpui::{IntoElement, point, px, size};
+        let (view, cx) = crate::presentation::editor_regression::fixture(cx);
+        let mut entry = discovery::external_save("synthetic-layout-only.save".into());
+        entry.thread_name = "Long save name with many hardware models and rack designs ".repeat(2);
+        entry.name = "Before expansion".into();
+        let run = entry.run_key();
+        view.update(cx, |v, cx| {
+            v.page = Page::Rack;
+            v.planner.ready = true;
+            v.planner.stage = Stage::Placement;
+            v.discovery.saves = vec![entry];
+            cx.notify();
+        });
+        for (width, height) in [(1093., 614.), (1366., 768.), (1920., 1080.), (2560., 1440.)] {
+            let dimensions = size(px(width), px(height));
+            cx.simulate_resize(dimensions);
+            for selected in [false, true] {
+                view.update(cx, |v, cx| {
+                    v.planner.placement.run = selected.then(|| run.clone());
+                    cx.notify();
+                });
+                for _ in 0..3 {
+                    cx.draw(point(px(0.), px(0.)), dimensions, |_, _| {
+                        view.clone().into_any_element()
+                    });
+                    cx.run_until_parked();
+                }
+                let left = cx.debug_bounds("rack-run-0").unwrap();
+                let search = cx.debug_bounds("placement-search").unwrap();
+                assert!(search.bottom() < left.top());
+                assert!(
+                    left.left() >= px(8.)
+                        && left.size.width > px(280.)
+                        && left.size.width < px(481.),
+                    "{left:?}"
+                );
+                if !selected {
+                    assert!(cx.debug_bounds("rack-viewer").is_some());
+                    let overview = cx
+                        .debug_bounds("placement-overview")
+                        .expect("Rack summary before selection");
+                    assert!(
+                        overview.left() > left.right() && overview.right() <= px(width),
+                        "{left:?} {overview:?}"
+                    );
+                }
+                if selected {
+                    let right = cx.debug_bounds("rack-snapshot-0").unwrap();
+                    assert!(
+                        left.right() < right.left()
+                            && right.right() <= px(width)
+                            && (right.top() - search.top()).abs() < px(2.),
+                        "{left:?} {right:?}"
+                    );
+                }
+                assert!(cx.debug_bounds("use-snapshot").is_none());
+            }
+        }
+        view.update(cx, |v, cx| {
+            v.planner
+                .placement_search
+                .update(cx, |input, cx| input.set_value("unmatched-query", cx))
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert!(v.planner.placement.run.is_none()));
+    }
+
+    #[gpui::test]
     #[ignore = "Installed catalog and in-memory MPO-T6 fronts"]
     fn tray_summary_cost_and_images(cx: &mut gpui::TestAppContext) {
         use crate::presentation::editor_regression::{draw, fixture};
@@ -1619,6 +1860,7 @@ mod picker_test {
         view.update(cx, |v, cx| {
             v.page = Page::Rack;
             v.discovery.game = Some(game);
+            v.planner.preview_cache = Some(temp.path().join("previews"));
             v.explorer.catalog.packages.append(&mut installed);
             v.explorer.catalog.packages.push(package);
             v.prepare_racks(cx);
@@ -1656,6 +1898,27 @@ mod picker_test {
         assert!(cx.debug_bounds("placement-face-1").is_none());
         cx.run_until_parked();
         draw(&view, cx);
+        let available = view.read_with(cx, |v, _| v.planner.backs.len());
+        assert_eq!(
+            std::fs::read_dir(temp.path().join("previews"))
+                .unwrap()
+                .count(),
+            available
+        );
+        let warm = std::time::Instant::now();
+        view.update(cx, |v, cx| {
+            let s = &mut v.planner;
+            s.fronts.clear();
+            s.backs.clear();
+            s.queue_fronts();
+            v.rack_front(cx);
+        });
+        cx.run_until_parked();
+        eprintln!(
+            "Warm preview load: {:?}, including initial pass: {:?}",
+            warm.elapsed(),
+            started.elapsed()
+        );
         view.read_with(cx, |v, _| {
             let s = &v.planner;
             assert_eq!(s.fronts.len(), s.preload_total);
@@ -1670,6 +1933,19 @@ mod picker_test {
                     .iter()
                     .all(|product| s.fronts.contains_key(&product.item))
             );
+            let transparent = |img: &std::sync::Arc<gpui::RenderImage>| {
+                img.as_bytes(0).unwrap().chunks_exact(4).any(|p| p[3] == 0)
+            };
+            let fronts = s
+                .fronts
+                .values()
+                .flatten()
+                .filter(|img| transparent(img))
+                .count();
+            let backs = s.backs.values().filter(|img| transparent(img)).count();
+            eprintln!("{fronts} fronts and {backs} rear views have transparent pixels");
+            assert!(fronts > 0 && backs > 0);
+            assert_eq!(s.backs.len(), s.fronts.values().flatten().count());
             eprintln!(
                 "{} catalog items, {} fronts, {} available, {} px, {:?}",
                 s.list.len(),

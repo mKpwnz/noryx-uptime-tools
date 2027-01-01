@@ -29,6 +29,19 @@ pub fn icons_available() -> bool {
     }
 }
 
+/// Reveal an initialized window after its startup surface finishes.
+pub fn show_prepared(window: &Window) {
+    if let Ok(native) = HasWindowHandle::window_handle(window)
+        && let RawWindowHandle::Win32(handle) = native.as_raw()
+    {
+        // SAFETY: this live GPUI window owns the handle throughout the call.
+        unsafe {
+            ShowWindowAsync(handle.hwnd.get() as HWND, SW_SHOW);
+        }
+        window.activate_window();
+    }
+}
+
 pub fn configure(window: &Window) -> Result<()> {
     let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)
         .map_err(|error| anyhow::anyhow!("Cannot access native window: {error:?}"))?

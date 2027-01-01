@@ -332,6 +332,20 @@ impl FloorMap {
 }
 
 impl Manager {
+    #[cfg(all(windows, feature = "dev-build"))]
+    pub(in crate::presentation) fn audit_floor(&mut self) -> Result<()> {
+        self.planner.reset_pick();
+        self.planner.stage = Stage::Placement;
+        let mut floor = FloorMap::load(crate::plan::rack::floor::lookup("small_campus")?, "0.2.2")?;
+        floor.camera.zoom(4, XY::default(), XY::default());
+        self.planner.placement = State {
+            step: Step::Racks,
+            source: Some(PathBuf::from("synthetic")),
+            floor: Some(floor),
+            ..Default::default()
+        };
+        Ok(())
+    }
     pub(super) fn floor_picker(&self, window: &Window, cx: &Context<Self>) -> Div {
         let p = &self.planner.placement;
         let Some(map) = &p.floor else {
@@ -352,20 +366,38 @@ impl Manager {
             ("floor-fit", "Fit", 0),
         ] {
             actions = actions.child(
-                ui.button(id, label, false, true)
-                    .debug_selector(move || id.into())
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        if let Some(m) = &mut v.planner.placement.floor {
-                            if step == 0 {
-                                m.camera = Camera::default();
-                            } else {
-                                m.camera.zoom(step, XY::default(), XY::default());
-                            }
-                            m.hover = None;
-                            m.press = None;
-                            cx.notify();
+                ui.button_variant(
+                    id,
+                    if step == 0 { label } else { "" },
+                    noryx_ui::ButtonVariant::Ghost,
+                    noryx_ui::ControlSize::XSmall,
+                    true,
+                )
+                .h(px(26.))
+                .px_1()
+                .when(step != 0, |button| {
+                    button.w(px(26.)).child(
+                        noryx_ui::icons::Icon::new(if step < 0 {
+                            noryx_ui::icons::IconName::ZoomOut
+                        } else {
+                            noryx_ui::icons::IconName::ZoomIn
+                        })
+                        .size(14.),
+                    )
+                })
+                .debug_selector(move || id.into())
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if let Some(m) = &mut v.planner.placement.floor {
+                        if step == 0 {
+                            m.camera = Camera::default();
+                        } else {
+                            m.camera.zoom(step, XY::default(), XY::default());
                         }
-                    })),
+                        m.hover = None;
+                        m.press = None;
+                        cx.notify();
+                    }
+                })),
             );
         }
         let title = div()
@@ -373,7 +405,7 @@ impl Manager {
             .gap_2()
             .items_center()
             .child(
-                ui.label(site, TEXT, FONT_SECTION)
+                ui.label(site, TEXT, FONT_BODY)
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(ui.meta(format!(
@@ -410,18 +442,28 @@ impl Manager {
             map.extent
         } else {
             point(
-                (f32::from(window.viewport_size().width) - 320.).max(260.),
+                (f32::from(window.viewport_size().width) - sidebar_width_for_map(window) - 24.)
+                    .max(260.),
                 (f32::from(window.viewport_size().height) - 235.).max(220.),
             )
         };
-        let panel = || div().bg(rgba(0x121214ef)).rounded_md().py_1().px_2();
+        let panel = || {
+            div()
+                .bg(ui.rgb(BG))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(ui.rgb(BORDER))
+                .py_1()
+                .px_2()
+        };
         div()
             .relative()
             .flex_1()
             .min_w_0()
             .overflow_hidden()
-            .rounded_md()
+            .rounded(px(8.))
             .child(self.map_surface(map, wh, window.scale_factor(), cx))
+            .child(map_corners(ui.rgb(SIDEBAR)))
             .child(
                 div()
                     .absolute()
@@ -475,7 +517,7 @@ impl Manager {
             .relative()
             .overflow_hidden()
             .flex_none()
-            .rounded_md()
+            .rounded(px(8.))
             .absolute()
             .inset_0()
             .cursor(if map.press.is_some() {
@@ -669,6 +711,36 @@ impl Manager {
     }
 }
 
+// GPUI clips children to a rectangle. Mask the outer corners after all
+// zoomable layers so the map edge stays fixed in window coordinates.
+fn map_corners(color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            for (origin, sx, sy) in [
+                (bounds.origin, 1., 1.),
+                (bounds.top_right(), -1., 1.),
+                (bounds.bottom_left(), 1., -1.),
+                (bounds.bottom_right(), -1., -1.),
+            ] {
+                let mut path = gpui::PathBuilder::fill();
+                path.move_to(origin);
+                for n in 0..=12 {
+                    let t = std::f32::consts::FRAC_PI_2 * n as f32 / 12.;
+                    path.line_to(
+                        origin + point(px(8. * sx * (1. - t.sin())), px(8. * sy * (1. - t.cos()))),
+                    );
+                }
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
 #[cfg(test)]
 mod tests {
     use super::{

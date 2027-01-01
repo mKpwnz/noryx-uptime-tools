@@ -258,8 +258,14 @@ impl Manager {
                     )
                     .child(div().flex_1().min_w_0().child(picker.input.clone()))
                     .child(
-                        ui.button("folder-go", "Open", false, !picker.busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.browse_picker_input(cx))),
+                        ui.icon_button(
+                            "folder-go",
+                            noryx_ui::icons::IconName::FolderOpen,
+                            "Open",
+                            false,
+                            !picker.busy,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.browse_picker_input(cx))),
                     ),
             )
             .child(
@@ -288,10 +294,16 @@ impl Manager {
                             })),
                     )
                     .child(
-                        ui.button("folder-confirm", "Use this folder", true, !picker.busy)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.confirm_picker(window, cx)),
-                            ),
+                        ui.icon_button(
+                            "folder-confirm",
+                            noryx_ui::icons::IconName::Folder01,
+                            "Use this folder",
+                            true,
+                            !picker.busy,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.confirm_picker(window, cx)),
+                        ),
                     ),
             );
         Some(

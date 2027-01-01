@@ -498,6 +498,7 @@ pub struct Review {
     plan: Plan,
     pub title: String,
     pub balance: i64,
+    pub remaining: i64,
     pub cost: i64,
     pub prices: BTreeMap<(u64, u8), i64>,
 }
@@ -800,10 +801,17 @@ fn command(session: &mut Session, cmd: Json) -> Result<Json> {
     Ok(result)
 }
 
+// Runner startup can settle income or expenses. The purchase budget is the
+// live balance less our own temporary funding for unused pack units.
+fn available_cash(saved: &save::Save, pack_float: i64) -> Result<i64> {
+    save::cash(saved)?
+        .checked_sub(pack_float)
+        .context("Balance exceeds limit")
+}
+
 fn verify_world(
     source: &save::Save,
     candidate: save::Save,
-    cash: i64,
     panels: &trays::Panels,
     after_purchase: bool,
 ) -> Result<save::Save> {
@@ -813,10 +821,6 @@ fn verify_world(
         .checked_rack_registry(source)?
         .preserve_rack_marker(source)?;
     let saved = &normalized;
-    ensure!(
-        save::cash(saved)? == cash,
-        "The simulated balance does not match the quoted hardware cost. Check store prices and installed mods in Uptime."
-    );
     if !panels.is_empty() {
         trays::verify(source, saved, panels)?;
     }
@@ -938,6 +942,10 @@ impl Order {
             .context("Opening the original snapshot in a private profile")?;
         let baseline = temp.path().join("loaded.save");
         session.save(&baseline)?;
+        let before = verify_world(&marked, save::read(&baseline)?, &BTreeMap::new(), false)
+            .context("Checking the initial snapshot copy")?;
+        cart::Cart::default().verify_accessories(&marked, &before)?;
+        let mut available = available_cash(&before, 0)?;
         session.send(json!({"Catalog":{}}))?;
         let catalog = session.take("Catalog")?["catalog"].take();
         phase(
@@ -945,15 +953,6 @@ impl Order {
             "catalog",
             "Checking saved hardware, balance and store prices",
         );
-        let before = verify_world(
-            &marked,
-            save::read(&baseline)?,
-            balance,
-            &BTreeMap::new(),
-            false,
-        )
-        .context("Checking the initial snapshot copy")?;
-        cart::Cart::default().verify_accessories(&marked, &before)?;
         if updates
             .iter()
             .any(|u| source.active.iter().any(|old| old.id == u.id))
@@ -980,7 +979,7 @@ impl Order {
         );
         let mut cart = cart::Cart::quote(&self.devices, &selected, &catalog, &before)?;
         // Only this disposable world receives the float needed for unused
-        // units. The budget check below always uses the original balance.
+        // units. Exclude that temporary amount from the real purchase budget.
         if cart.excess > 0 {
             let float = balance
                 .checked_add(cart.excess)
@@ -994,9 +993,9 @@ impl Order {
                 .context("Preparing accessory order")?;
             let check = temp.path().join("pack-ready.save");
             session.save(&check)?;
-            let prepared =
-                verify_world(&marked, save::read(&check)?, float, &BTreeMap::new(), false)
-                    .context("Checking the temporary accessory pack balance")?;
+            let prepared = verify_world(&marked, save::read(&check)?, &BTreeMap::new(), false)
+                .context("Checking the temporary accessory order")?;
+            available = available_cash(&prepared, cart.excess)?;
             cart::Cart::default().verify_accessories(&marked, &prepared)?;
             ensure!(
                 positions(&prepared)? == expected,
@@ -1061,7 +1060,7 @@ impl Order {
                 );
                 cost = cost.checked_add(price).context("Total exceeds limit")?;
                 ensure!(
-                    cost <= balance,
+                    cost <= available,
                     "Insufficient cash for {} at U{} in {} (#{}). Select fewer racks or remove components.",
                     d.name,
                     d.start,
@@ -1140,9 +1139,14 @@ impl Order {
         let after = temp.path().join("mounted.save");
         session.save(&after)?;
         drop(session);
-        let saved = cart.settle(&before, save::read(&after)?, balance - cost)?;
+        let saved = cart.settle(&before, save::read(&after)?)?;
+        let remaining = save::cash(&saved)?;
+        ensure!(
+            remaining >= 0,
+            "Insufficient cash after checkout. Select fewer components."
+        );
         let check = |candidate: save::Save| -> Result<save::Save> {
-            let normalized = verify_world(&marked, candidate, balance - cost, &panels, true)?;
+            let normalized = verify_world(&marked, candidate, &panels, true)?;
             let s = &normalized;
             cart.verify_accessories(&marked, s)?;
             let actual = positions(s)?;
@@ -1187,17 +1191,18 @@ impl Order {
             );
         }
         plan.output_bytes = saved.raw;
-        plan.edited_cash = Some(balance - cost);
+        plan.edited_cash = Some(remaining);
         plan.installed = selection.packs;
         plan.sdk = sdk;
-        plan.report = json!({"tool":"NORYX | Uptime Tools","tool_version":env!("CARGO_PKG_VERSION"),"scope":"rack_placement",
-            "source_sha256":source.source_hash,"output_sha256":saved.source_hash,"before":balance,"after":balance-cost,"racks":self.racks,
+        plan.report = json!({"tool":"NORYX | Uptime Tools","tool_version":env!("CARGO_PKG_VERSION"),"scope":"rack_placement","available_at_checkout":available,
+            "source_sha256":source.source_hash,"output_sha256":saved.source_hash,"before":balance,"after":remaining,"cost":cost,"racks":self.racks,
             "hardware":items,"accessory_packs":cart.purchased,"unused_unit_value":cart.excess,"mod_changes":changes.lines,"existing_lua":changes.scripts,"native_reload":true,"modded_achievements_marker":true});
         Ok(Review {
             plan,
             title: self.title,
             cost,
-            balance,
+            balance: available,
+            remaining,
             prices,
         })
     }
@@ -1244,6 +1249,16 @@ fn rack_purchase_and_reload() -> Result<()> {
     let public = session.hello["engine_version"] == "0.2.1";
     drop(session);
     let original = save::read(&source)?;
+    let original_cash = save::cash(&original)?;
+    for amount in [
+        original_cash / 2,
+        original_cash,
+        original_cash + original_cash / 3,
+    ] {
+        let changed = save::decode(save::edit_cash(&original, amount)?)?;
+        assert_eq!(available_cash(&changed, 0)?, amount);
+        assert_eq!(available_cash(&changed, amount / 4)?, amount - amount / 4);
+    }
     let choices = test_targets(&source, &original.source_hash, 24)?;
     assert_eq!(choices.len(), 1);
     assert!(test_targets(&source, &original.source_hash, 42)?.is_empty());
@@ -1375,21 +1390,15 @@ fn rack_purchase_and_reload() -> Result<()> {
         .check_rack_roundtrip(&prepared, false, false)
         .unwrap_err();
     assert!(mismatch.to_string().contains("diag_marker"));
-    let checked = verify_world(&source_marker, prepared, float, &BTreeMap::new(), false)?;
+    let checked = verify_world(&source_marker, prepared, &BTreeMap::new(), false)?;
     assert_eq!(
         checked.section("diag_marker")?,
         source_marker.section("diag_marker")?
     );
     assert_eq!(save::cash(&checked)?, float);
-    assert!(
-        verify_world(
-            &source_marker,
-            save::decode(funded)?,
-            float - 1,
-            &BTreeMap::new(),
-            false
-        )
-        .is_err()
+    assert_eq!(
+        available_cash(&checked, float - save::cash(&original)?)?,
+        save::cash(&original)?
     );
     let case = |amount: i64| -> Result<Order> {
         let mut order = make();

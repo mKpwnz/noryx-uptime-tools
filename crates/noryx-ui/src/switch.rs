@@ -13,17 +13,20 @@ impl Theme {
         size: ControlSize,
     ) -> Control {
         let scale = size.height() / ControlSize::Default.height();
-        let base = self.rgb(if on { ACCENT } else { SURFACE });
+        let base = self.rgb(if on { ACCENT } else { BORDER });
+        let hover = if self.islands && self.dark && self.accent == Accent::Blue {
+            self.rgb(if on { 0x3dadf9 } else { 0x5b6d84 })
+        } else {
+            self.hover_fill(base)
+        };
         motion::background(
             div()
                 .id(id)
                 .debug_selector(|| "noryx-switch-track".into())
-                .w(px(44. * scale))
-                .h(px(26. * scale))
-                .px(px(2.))
-                .border_1()
-                .border_color(self.rgb(BORDER))
-                .rounded(px(6.))
+                .w(px(30. * scale))
+                .h(px(16. * scale))
+                .px(px(3. * scale))
+                .rounded_full()
                 .flex()
                 .items_center()
                 .flex_shrink_0()
@@ -32,10 +35,10 @@ impl Theme {
                 .child(Thumb {
                     on,
                     scale,
-                    color: self.rgb(if on && self.dark { SIDEBAR } else { TEXT }),
+                    color: self.rgb(if on || self.dark { 0xFFFFFF } else { MUTED }),
                 }),
             base,
-            if enabled { self.hover_fill(base) } else { base },
+            if enabled { hover } else { base },
             0.,
         )
         .enabled(enabled)
@@ -72,7 +75,7 @@ impl Element for Thumb {
             id.expect("Switch thumb ID"),
             |state: Option<motion::Tween>, window| {
                 let now = Instant::now();
-                let target = if self.on { 18. * self.scale } else { 0. };
+                let target = if self.on { 14. * self.scale } else { 0. };
                 let mut tween = state.unwrap_or(motion::Tween {
                     from: target,
                     to: target,
@@ -95,9 +98,9 @@ impl Element for Thumb {
                 let mut element = div()
                     .relative()
                     .left(px(position))
-                    .size(px(20. * self.scale))
+                    .size(px(10. * self.scale))
                     .debug_selector(|| "noryx-switch-thumb".into())
-                    .rounded(px(CONTROL_RADIUS))
+                    .rounded_full()
                     .bg(self.color)
                     .flex_shrink_0()
                     .into_any_element();
@@ -169,7 +172,7 @@ mod regression {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod border_regression {
     use crate::{Accent, Theme};
     use gpui::{Context, Render, TestAppContext, Window, div, point, prelude::*, px, size};
@@ -190,7 +193,7 @@ mod border_regression {
             });
             let track = cx.debug_bounds("noryx-switch-track").unwrap();
             let thumb = cx.debug_bounds("noryx-switch-thumb").unwrap();
-            assert_eq!(track.size, size(px(44.), px(26.)));
+            assert_eq!(track.size, size(px(30.), px(16.)));
             assert!(
                 thumb.left() >= track.left() + px(3.) && thumb.right() <= track.right() - px(3.)
             );

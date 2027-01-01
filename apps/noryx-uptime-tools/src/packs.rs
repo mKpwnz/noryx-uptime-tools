@@ -199,6 +199,85 @@ pub fn hardware_only(path: &Path, manifest: &Manifest) -> Result<()> {
     Ok(())
 }
 
+// Uptime 0.2.2 reports cosmetic cable bends even for unmounted accessories.
+// Keep every other rule and the SDK verdict, package identity and hash checks strict.
+fn cable_bend_warning(id: &str, w: &serde_json::Value) -> bool {
+    id == "com.noryx.rack.utilities"
+        && w["rule"] == "manager_too_shallow"
+        && w["field"] == "/rack_anchors"
+        && w["file"].as_str().is_some_and(|p| {
+            p.starts_with("art/models/nx-") && p.ends_with(".pips.json") && !p.contains("..")
+        })
+}
+fn check_findings(checked: &Validation) -> Result<()> {
+    let blocked = checked.problems.first().or_else(|| {
+        checked
+            .warnings
+            .iter()
+            .find(|w| !cable_bend_warning(&checked.id, w))
+    });
+    if !checked.ok || blocked.is_some() {
+        let detail = blocked
+            .map(|v| {
+                let field = |key: &str| v[key].as_str().unwrap_or("");
+                format!("{} · {} {}", field("file"), field("rule"), field("message"))
+                    .chars()
+                    .take(360)
+                    .collect::<String>()
+            })
+            .unwrap_or_else(|| "SDK reported a failed check.".to_owned());
+        anyhow::bail!(
+            "SDK validation blocked {} v{}. {detail}",
+            checked.id,
+            checked.version
+        );
+    }
+    Ok(())
+}
+#[test]
+fn cable_advisory_requires_a_successful_validation_and_exact_scope() {
+    let warning = serde_json::json!({"rule":"manager_too_shallow","field":"/rack_anchors","file":"art/models/nx-ring-1u-default.pips.json"});
+    let mut result = Validation {
+        ok: true,
+        id: "com.noryx.rack.utilities".into(),
+        version: "0.3.11".into(),
+        hash: String::new(),
+        problems: vec![],
+        warnings: vec![warning.clone()],
+    };
+    assert!(check_findings(&result).is_ok());
+    result.ok = false;
+    assert!(check_findings(&result).is_err());
+    result.ok = true;
+    result.problems.push(warning);
+    assert!(check_findings(&result).is_err());
+    result.problems.clear();
+    result.id = "other".into();
+    assert!(check_findings(&result).is_err());
+    result.id = "com.noryx.rack.utilities".into();
+    result.warnings.push(serde_json::json!({"rule":"unknown"}));
+    assert!(check_findings(&result).is_err());
+}
+#[test]
+#[ignore = "Read-only validation against local Uptime SDK and Workshop"]
+fn installed_rack_utilities_validation() -> Result<()> {
+    let path = PathBuf::from(std::env::var("NORYX_TEST_WORKSHOP")?).join("3860523027");
+    let pack = Pack {
+        manifest: serde_json::from_slice(&bounded_read(&path.join("manifest.json"), 65536)?)?,
+        path,
+        aliases: vec![],
+        blocked: None,
+    };
+    let checked = validate(Path::new(&std::env::var("NORYX_TEST_VALIDATOR")?), &pack)?;
+    eprintln!(
+        "{} {} · {} advisories",
+        checked.id,
+        checked.version,
+        checked.warnings.len()
+    );
+    Ok(())
+}
+
 fn validate_one(sdk: &Path, pack: &Pack) -> Result<Validation> {
     regular_path(sdk)?;
     let current: Manifest =
@@ -251,11 +330,7 @@ fn validate_one(sdk: &Path, pack: &Pack) -> Result<Validation> {
     );
     let checked: Validation =
         serde_json::from_slice(&output.stdout).context("Invalid SDK validation response")?;
-    ensure!(
-        checked.ok && checked.problems.is_empty() && checked.warnings.is_empty(),
-        "SDK reports problems or warnings for {}",
-        pack.manifest.id
-    );
+    check_findings(&checked)?;
     ensure!(
         checked.id == pack.manifest.id && checked.version == pack.manifest.version,
         "Pack changed since scan; rescan first"

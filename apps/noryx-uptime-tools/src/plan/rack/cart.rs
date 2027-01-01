@@ -250,12 +250,7 @@ impl Cart {
         );
         Ok(())
     }
-    pub(super) fn settle(
-        &self,
-        before: &save::Save,
-        saved: save::Save,
-        expected: i64,
-    ) -> Result<save::Save> {
+    pub(super) fn settle(&self, before: &save::Save, saved: save::Save) -> Result<save::Save> {
         if self.lines.is_empty() {
             return Ok(saved);
         }
@@ -263,19 +258,17 @@ impl Cart {
             saved.section("cart")?["version"].as_u64() == Some(self.version),
             "Unexpected cart revision"
         );
-        ensure!(
-            save::cash(&saved)?
-                == expected
-                    .checked_add(self.credit)
-                    .context("Balance overflow")?,
-            "Unexpected pack price or return amount"
-        );
+        // Remove only the proceeds reported by SellBoxedDelivery. Keep all
+        // other balance changes recorded by the running simulation.
+        let remaining = save::cash(&saved)?
+            .checked_sub(self.credit)
+            .context("Balance overflow")?;
         let restored = saved.restore_rack_cart(before)?;
         if self.credit == 0 {
             return Ok(restored);
         }
         // The temporary float covered every unused unit at full price. Remove
         // the runner's resale proceeds as well, so no return creates money.
-        save::decode(save::edit_cash(&restored, expected)?)
+        save::decode(save::edit_cash(&restored, remaining)?)
     }
 }

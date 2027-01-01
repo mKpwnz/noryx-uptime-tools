@@ -3,11 +3,24 @@ use super::*;
 use crate::explorer::{Catalog, Model, studio::Mesh};
 use data::{Book, Item};
 use std::sync::Arc;
+mod batch;
 mod data;
 mod export;
+mod files;
 mod placement;
+mod previews;
 mod projects;
+
+fn device_count(count: usize) -> String {
+    if count == 1 {
+        "1 device".into()
+    } else {
+        format!("{count} devices")
+    }
+}
 mod session;
+mod sharing;
+pub(super) mod storage;
 mod view;
 #[derive(Clone, Copy, PartialEq)]
 enum Stage {
@@ -28,12 +41,29 @@ enum Create {
     Folder,
     RenameLocation,
     RenameRack(usize),
+    ProjectSettings,
+    Template(Option<usize>),
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 enum SourceFilter {
     #[default]
     All,
     Only(BTreeSet<String>),
+}
+#[derive(Clone, Copy, PartialEq, Default)]
+enum CatalogKind {
+    #[default]
+    All,
+    Type(&'static str),
+    MultiColor,
+}
+
+#[derive(Default)]
+struct CatalogFilters {
+    style: Option<Item>,
+    category: CatalogKind,
+    source_filter: SourceFilter,
+    collapsed: BTreeSet<u8>,
 }
 impl SourceFilter {
     fn contains(&self, source: &str) -> bool {
@@ -64,9 +94,19 @@ struct Product {
     model: Model,
     search: String,
 }
+fn same_hardware(a: &Item, b: &Item) -> bool {
+    a.source == b.source
+        && a.workshop == b.workshop
+        && a.id == b.id
+        && a.kind == b.kind
+        && a.height == b.height
+}
+
 pub(super) struct Planner {
+    ambiguous: BTreeSet<Item>,
     book: Book,
     stage: Stage,
+    placement_search: Entity<input::TextInput>,
     project_search: Entity<input::TextInput>,
     pub(super) project_sort: String,
     expanded: BTreeSet<(usize, Option<usize>)>,
@@ -78,13 +118,17 @@ pub(super) struct Planner {
     folder_name: Entity<input::TextInput>,
     local_name: Entity<input::TextInput>,
     menu: Option<(u8, Point<Pixels>)>,
+    group_window: std::rc::Rc<std::cell::Cell<view::GroupWindow>>,
     project: Option<usize>,
     folder: Option<usize>,
     creating: Option<Create>,
     default_pending: bool,
-    sources_open: bool,
+    pub(super) sources_open: bool,
     pub(super) placement_beta: Option<bool>,
     placement: placement::State,
+    setup: storage::Setup,
+    sources: sharing::Sources,
+    importing: Option<files::Document>,
     path: Option<PathBuf>,
     export_dialog: bool,
     output: BTreeSet<export::View>,
@@ -98,37 +142,84 @@ pub(super) struct Planner {
     search: Entity<input::TextInput>,
     title: Entity<input::TextInput>,
     query: String,
-    category: Option<&'static str>,
+    filters: CatalogFilters,
     preload: Vec<Item>,
+    preview_cache: Option<PathBuf>,
     front_width: u32,
-    source_filter: SourceFilter,
-    collapsed: BTreeSet<u8>,
+
+    pub(in crate::presentation) open_sides: bool,
     live: bool,
+    spatial: view::Spatial,
     settings: Option<u8>,
     last_placed: Option<u8>,
+    flash: Option<gpui::Task<()>>,
+    batch: batch::State,
+    batch_search: Entity<input::TextInput>,
+    batch_name: Entity<input::TextInput>,
     list: Vec<Product>,
     cassette_price: Option<i64>,
     ready: bool,
+    pub(super) editor_loading: bool,
     pending: bool,
     preload_total: usize,
     epoch: u64,
     scene_ticket: Arc<()>,
+    backs: BTreeMap<Item, Arc<RenderImage>>,
+    flipped: BTreeSet<Item>,
     fronts: BTreeMap<Item, Option<Arc<RenderImage>>>,
     selected: Option<Item>,
     moving: Option<u8>,
     presets: bool,
-    confirm: bool,
+    library_dialog: Option<projects::LibraryDialog>,
+    library_page: projects::LibraryPage,
+    template_edit: Option<projects::TemplateEdit>,
     error: Option<String>,
     locked: Option<String>,
     scene: bool,
     labels: bool,
-    scroll: [scrollbars::ScrollState; 5],
+    labels_3d: bool,
+    copied_style: Option<Item>,
+    template_catalog: bool,
+    views: view::Views,
+    scroll: [scrollbars::ScrollState; 7],
 }
 impl Planner {
+    pub(in crate::presentation) fn preview_progress(&self) -> Option<(String, f32)> {
+        self.ready.then(|| {
+            let done = self.fronts.len().min(self.preload_total);
+            (
+                format!(
+                    "Preparing hardware previews   {done} / {}",
+                    self.preload_total
+                ),
+                0.3 + 0.7 * done as f32 / self.preload_total.max(1) as f32,
+            )
+        })
+    }
+    pub(super) fn draft_name(&self) -> Option<&str> {
+        self.original
+            .as_ref()
+            .map(|_| self.book.current().name.as_str())
+    }
     pub fn new(cx: &mut Context<Manager>) -> Self {
         let search = cx.new(|cx| {
             input::TextInput::new(cx, "").with_placeholder("Search devices, mods or ports…")
         });
+        let batch_search = cx.new(|cx| {
+            input::TextInput::new(cx, "").with_placeholder("Search devices, mods or ports…")
+        });
+        cx.observe(&batch_search, |this, _, cx| {
+            this.planner.scroll[5].scroll_to_start();
+            cx.notify();
+        })
+        .detach();
+        let placement_search = cx.new(|cx| {
+            input::TextInput::new(cx, "").with_placeholder("Search savegames, scenarios or maps…")
+        });
+        cx.observe(&placement_search, |this, _, cx| {
+            this.filter_placement_search(cx);
+        })
+        .detach();
         let project_search = cx.new(|cx| {
             input::TextInput::new(cx, "").with_placeholder("Search all projects, racks or models")
         });
@@ -155,8 +246,10 @@ impl Planner {
         })
         .detach();
         Self {
+            ambiguous: Default::default(),
             book: Book::default(),
             stage: Stage::Projects,
+            placement_search,
             project_search,
             project_sort: "Name".into(),
             expanded: Default::default(),
@@ -178,8 +271,12 @@ impl Planner {
                     .with_placeholder("Use original name")
             }),
             menu: None,
+            group_window: Default::default(),
             folder_name: cx
                 .new(|cx| input::TextInput::new(cx, "").with_placeholder("Project or folder name")),
+            setup: Default::default(),
+            sources: Default::default(),
+            importing: None,
             path: None,
             export_dialog: false,
             output: BTreeSet::from([export::View::Designer]),
@@ -193,30 +290,45 @@ impl Planner {
             search,
             title,
             query: String::new(),
-            category: None,
+            filters: Default::default(),
             preload: Vec::new(),
+            preview_cache: None,
             front_width: 896,
-            source_filter: SourceFilter::All,
-            collapsed: Default::default(),
+
+            open_sides: false,
             live: false,
+            spatial: Default::default(),
             settings: None,
             last_placed: None,
+            flash: None,
+            batch: Default::default(),
+            batch_search,
+            batch_name: cx.new(|cx| input::TextInput::new(cx, "").with_placeholder("Name")),
             list: vec![],
             cassette_price: None,
             ready: false,
+            editor_loading: false,
             pending: false,
             preload_total: 0,
             epoch: 0,
             scene_ticket: Arc::new(()),
+            backs: Default::default(),
+            flipped: Default::default(),
             fronts: Default::default(),
             selected: None,
             moving: None,
             presets: false,
-            confirm: false,
+            library_dialog: None,
+            library_page: projects::LibraryPage::Projects,
+            template_edit: None,
             error: None,
             locked: None,
             scene: false,
             labels: true,
+            labels_3d: true,
+            copied_style: None,
+            template_catalog: false,
+            views: Default::default(),
             scroll: std::array::from_fn(|_| scrollbars::ScrollState::new()),
         }
     }
@@ -244,7 +356,7 @@ impl Planner {
         }
         if self.find(&d.item).is_none() {
             return Some(
-                "Matching source or version missing. Refresh the catalog or restore the original pack.",
+                "No unique match for this model, source and height. Refresh Mods or check for conflicting copies.",
             );
         }
         if d.design_only() {
@@ -283,43 +395,175 @@ impl Planner {
             formatted
         }
     }
-    fn results(&self) -> Vec<&Product> {
+    fn finishes<'a>(&'a self, key: &Item) -> Vec<&'a Item> {
+        let Some(family) = key.family() else {
+            return Vec::new();
+        };
+        self.list
+            .iter()
+            .map(|p| &p.item)
+            .filter(|item| item.family() == Some(family) && item.height == key.height)
+            .collect()
+    }
+    fn filters(&self, replace: bool) -> &CatalogFilters {
+        if replace {
+            &self.batch.filters
+        } else {
+            &self.filters
+        }
+    }
+    fn filters_mut(&mut self, replace: bool) -> &mut CatalogFilters {
+        if replace {
+            &mut self.batch.filters
+        } else {
+            &mut self.filters
+        }
+    }
+    #[cfg(test)]
+    fn results(&self, height: Option<u8>, query: &str) -> Vec<&Product> {
+        let mut items = self.catalog_items(height, query);
+        self.apply_category(&mut items, height.is_some());
+        items
+    }
+    fn has_colors(&self, item: &Item, replace: bool) -> bool {
+        let Some(family) = item.family() else {
+            return false;
+        };
+        let filter = &self.filters(replace).source_filter;
+        self.list.iter().any(|other| {
+            other.item != *item
+                && other.item.height == item.height
+                && other.item.family() == Some(family)
+                && filter.contains(&other.item.origin())
+        })
+    }
+    fn apply_category(&self, items: &mut Vec<&Product>, replace: bool) {
+        match self.filters(replace).category {
+            CatalogKind::All => {}
+            CatalogKind::Type(kind) => items.retain(|p| p.model.category == kind),
+            CatalogKind::MultiColor => items.retain(|p| self.has_colors(&p.item, replace)),
+        }
+    }
+    fn catalog_items(&self, height: Option<u8>, query: &str) -> Vec<&Product> {
+        let filters = self.filters(height.is_some());
+        let mut seen = BTreeSet::new();
         self.list
             .iter()
             .filter(|p| {
-                self.source_filter.contains(&p.item.origin())
-                    && self.category.is_none_or(|k| k == p.model.category)
-                    && self.query.split_whitespace().all(|q| p.search.contains(q))
+                height.is_none_or(|u| p.item.height == u)
+                    && filters.source_filter.contains(&p.item.origin())
+                    && query.split_whitespace().all(|q| p.search.contains(q))
+                    && p.item
+                        .family()
+                        .is_none_or(|i| seen.insert((i, p.item.height)))
             })
             .collect()
     }
+    // A saved name and package version describe the original product.
+    // Match updates only within a single, unambiguous source and physical SKU.
+    fn resolve_product(&self, key: &Item) -> Option<&Product> {
+        let mut candidates = self.list.iter().filter(|p| same_hardware(&p.item, key));
+        let product = candidates.next()?;
+        if candidates.next().is_some() || self.ambiguous.iter().any(|a| same_hardware(a, key)) {
+            return None;
+        }
+        Some(product)
+    }
     fn find(&self, key: &Item) -> Option<&Model> {
-        let mut base = key.clone();
-        base.cassettes = 0;
-        self.list.iter().find(|p| p.item == base).map(|p| &p.model)
+        self.resolve_product(key).map(|p| &p.model)
+    }
+    fn current_item(&self, key: &Item) -> Item {
+        let mut item = self.resolve_product(key).map_or(key, |p| &p.item).clone();
+        item.cassettes = key.cassettes;
+        item
+    }
+    fn face(&self, key: &Item) -> Option<&Option<Arc<RenderImage>>> {
+        self.fronts
+            .get(key)
+            .or_else(|| self.fronts.get(&self.current_item(key)))
     }
     fn clear(&mut self, cx: &mut Context<Manager>) {
         self.epoch += 1;
         self.pending = false;
+        self.flipped.clear();
+        self.editor_loading = false;
+        for image in std::mem::take(&mut self.backs).into_values() {
+            cx.drop_image(image, None);
+        }
         self.preload.clear();
         self.preload_total = 0;
         for image in std::mem::take(&mut self.fronts).into_values().flatten() {
             cx.drop_image(image, None);
         }
     }
+    pub(in crate::presentation) fn live_template_preview(&self) -> bool {
+        self.template_edit.is_some() && self.live
+    }
+
+    pub(in crate::presentation) fn template_stack(&self) -> bool {
+        self.template_edit.is_some()
+            && !self.spatial.enabled
+            && !self.book.current().devices.is_empty()
+    }
+
+    fn scene_design(&self) -> &data::Design {
+        self.preview
+            .filter(|_| self.stage == Stage::Projects)
+            .and_then(|i| self.book.plans.get(i))
+            .unwrap_or_else(|| self.book.current())
+    }
+    fn marked(&self, start: u8) -> bool {
+        if self.menu.is_some() && self.batch.picked.len() == 1 {
+            return self.batch.picked.contains(&start);
+        }
+        if self.batch.picked.contains(&start) {
+            return true;
+        }
+        let d = self.book.current();
+        self.menu
+            .map(|m| m.0)
+            .or_else(|| {
+                if self.batch.picked.len() == 1 {
+                    self.batch.picked.first().copied()
+                } else {
+                    None
+                }
+            })
+            .or(self.moving)
+            .or(self.last_placed)
+            .is_some_and(|u| {
+                u == start
+                    || d.at(u).is_some_and(|p| {
+                        p.link != 0 && d.at(start).is_some_and(|other| p.link == other.link)
+                    })
+            })
+    }
+    fn group_menu(&self) -> Option<(u8, Point<Pixels>)> {
+        let (u, position) = self.menu?;
+        let p = self.book.current().at(u)?;
+        (p.start == u && p.link != 0).then_some((u, position))
+    }
+
     fn reset_pick(&mut self) {
+        self.filters.style = None;
+        self.flash = None;
+        self.batch = Default::default();
+        self.views.menu = false;
         self.project_menu = None;
         self.creating = None;
         self.issues = false;
         self.export_dialog = false;
         self.sources_open = false;
         self.settings = None;
+        self.spatial.clear_pointer();
         self.last_placed = None;
         self.menu = None;
+        self.group_window.take();
         self.selected = None;
         self.moving = None;
         self.presets = false;
-        self.confirm = false;
+        self.library_dialog = None;
+        self.importing = None;
         self.error = None;
     }
     fn change(&mut self, f: impl FnOnce(&mut Book) -> Result<()>) -> Result<()> {
@@ -327,6 +571,28 @@ impl Planner {
         let mut next = self.book.clone();
         f(&mut next)?;
         if self.book != next {
+            if self.stage == Stage::Projects {
+                for project in &mut next.projects {
+                    if project.uptime.is_empty() {
+                        project.uptime = self.sources.uptime.clone();
+                    }
+                }
+            }
+            for (current, old) in [
+                (&mut next.plans, &self.book.plans),
+                (&mut next.templates, &self.book.templates),
+            ] {
+                for (i, d) in current.iter_mut().enumerate() {
+                    if (d.requirements.is_none()
+                        && (self.stage == Stage::Projects || old.get(i) != Some(d)))
+                        || old.get(i).is_some_and(|prior| {
+                            prior.devices != d.devices && prior.requirements == d.requirements
+                        })
+                    {
+                        self.sources.stamp(d);
+                    }
+                }
+            }
             let path = self
                 .path
                 .as_ref()
@@ -361,7 +627,7 @@ impl Planner {
         let units = self
             .preload
             .iter()
-            .map(|item| f64::from(item.height))
+            .map(|item| f64::from(item.height) * 2.)
             .sum::<f64>();
         self.front_width = (FRONT_PIXELS / (0.104 * units.max(1.)))
             .sqrt()
@@ -370,18 +636,56 @@ impl Planner {
 }
 
 impl Manager {
-    pub(super) fn open_racks(&mut self, cx: &mut Context<Self>) {
-        let s = &mut self.planner;
-        if s.path.is_none() {
-            let path = crate::platform::data_home().join("NORYX/UptimeTools/rack-designs.json");
-            match Book::load(&path) {
-                Ok(book) => s.book = book,
-                Err(e) => s.locked = Some(format!("Cannot open designs. File preserved. {e}")),
-            }
-            s.path = Some(path);
-            s.title
-                .update(cx, |v, cx| v.set_value(&s.book.current().name, cx));
+    pub(super) fn home_preview(&self, target: &home::Target) -> Option<Arc<RenderImage>> {
+        let home::Target::Model {
+            source,
+            package,
+            version,
+            id,
+            category,
+        } = target
+        else {
+            return None;
+        };
+        let p = self.explorer.catalog.packages.iter().find(|p| {
+            p.pack.path == *source
+                && p.pack.manifest.id == *package
+                && p.pack.manifest.version == *version
+        })?;
+        let mut models = p
+            .models
+            .iter()
+            .filter(|m| m.id == *id && m.category == *category);
+        let item = Item::from(p, models.next()?)?;
+        if models.next().is_some() {
+            return None;
         }
+        self.planner.fronts.get(&item)?.clone()
+    }
+
+    pub(super) fn open_editor_assets(&mut self, cx: &mut Context<Self>) {
+        if self.discovery.game.is_none() && self.discovery.mods.is_empty() {
+            self.planner.editor_loading = false;
+            return;
+        }
+        self.scan_explorer(cx);
+        self.planner.editor_loading = true;
+        self.load_next_source(cx);
+        self.rack_front(cx);
+    }
+    pub(super) fn cached_face(
+        &self,
+        pack: &crate::explorer::Package,
+        model: &crate::explorer::Model,
+    ) -> Option<Arc<RenderImage>> {
+        let item = Item::from(pack, model)?;
+        if item.kind == "Server" {
+            self.planner.backs.get(&item).cloned()
+        } else {
+            self.planner.fronts.get(&item)?.clone()
+        }
+    }
+    pub(super) fn open_racks(&mut self, cx: &mut Context<Self>) {
         self.scan_explorer(cx);
         self.load_next_source(cx);
         if self.planner.stage == Stage::Designer && self.planner.resume.is_some() {
@@ -397,6 +701,7 @@ impl Manager {
     pub(super) fn close_rack_scene(&mut self, cx: &mut Context<Self>) {
         self.planner.default_pending = false;
         self.planner.live = false;
+        self.planner.spatial.invalidate(cx);
         self.planner.scene_ticket = Arc::new(());
         if self.planner.scene {
             self.planner.scene = false;
@@ -414,20 +719,93 @@ impl Manager {
         s.ready = false;
         s.reset_pick();
         s.list.clear();
+        s.ambiguous.clear();
 
-        s.source_filter = SourceFilter::All;
-        s.collapsed.clear();
+        s.filters = Default::default();
         s.scroll[2].scroll_to_start();
-        s.category = None;
         s.sources_open = false;
         s.placement = Default::default();
     }
+    #[cfg(all(windows, feature = "dev-build"))]
+    pub(super) fn audit_rack(&mut self, designer: bool, cx: &mut Context<Self>) -> Result<()> {
+        self.page = Page::Rack;
+        self.prepare_racks(cx);
+        let s = &mut self.planner;
+        if designer {
+            s.stage = Stage::Designer;
+            s.preview = None;
+            s.live = std::env::var_os("NORYX_AUDIT_GAME").is_some();
+            s.scene = false;
+            s.batch.picked = [s.book.current().devices[0].start].into();
+            if s.live {
+                self.discovery.game =
+                    std::env::var_os("NORYX_AUDIT_GAME").map(std::path::PathBuf::from);
+                self.show_rack_scene(cx);
+            }
+        } else {
+            s.book = Book::default();
+            s.project = Some(0);
+            s.preview = Some(0);
+            let item = s
+                .list
+                .iter()
+                .find(|p| p.item.id == "nx-ring-1u-champagne")
+                .or_else(|| s.list.first())
+                .ok_or_else(|| anyhow::anyhow!("Synthetic catalog empty"))?
+                .item
+                .clone();
+            let height = item.height;
+            for n in 1..=4 {
+                s.book.edit().place(43 - n * height, item.clone(), None)?;
+            }
+        }
+        Ok(())
+    }
+    #[cfg(all(windows, feature = "dev-build"))]
+    pub(super) fn audit_context(&mut self, stage: &str) {
+        let s = &mut self.planner;
+        let u = *s.batch.picked.first().unwrap();
+        s.sources_open = false;
+        s.menu = Some((u, point(px(720.), px(280.))));
+        s.batch.styles_open = stage == "styles";
+        s.batch.dialog = (stage == "replace").then_some(batch::Dialog::Replace);
+    }
+    #[cfg(all(windows, feature = "dev-build"))]
+    pub(super) fn audit_group(&mut self) -> Result<()> {
+        let s = &mut self.planner;
+        s.sources_open = false;
+        s.batch.dialog = None;
+        let members: BTreeSet<_> = s
+            .book
+            .current()
+            .devices
+            .iter()
+            .filter(|device| !device.fixed)
+            .take(2)
+            .map(|device| device.start)
+            .collect();
+        s.book.edit().group_devices(&members, true)?;
+        let u = *members
+            .first()
+            .expect("group_devices validated two members");
+        s.batch.picked = members;
+        s.menu = Some((u, point(px(720.), px(280.))));
+        Ok(())
+    }
+    #[cfg(all(windows, feature = "dev-build"))]
+    pub(super) fn audit_rack_ready(&self) -> bool {
+        self.page != Page::Rack
+            || (!self.planner.pending
+                && self.planner.preload.is_empty()
+                && (!self.planner.live || self.explorer.image.is_some()))
+    }
     pub(super) fn prepare_racks(&mut self, cx: &mut Context<Self>) {
-        if self.page != Page::Rack || self.planner.ready {
+        if !matches!(self.page, Page::Rack | Page::ModManager) || self.planner.ready {
             return;
         }
         let Catalog { packages, .. } = &self.explorer.catalog;
         let s = &mut self.planner;
+        s.sources = sharing::Sources::from_catalog(&self.explorer.catalog);
         let mut cassettes = packages
             .iter()
             .filter(|p| p.vanilla)
@@ -473,6 +851,7 @@ impl Manager {
             }
         }
         s.list.retain(|p| !duplicate.contains(&p.item));
+        s.ambiguous = duplicate.clone();
         s.list.sort_by_key(|p| {
             (
                 p.item.height,
@@ -490,7 +869,10 @@ impl Manager {
                 duplicate.len()
             ));
         }
-        if (s.default_pending || s.resume.is_some()) && s.stage == Stage::Designer {
+        if self.page == Page::Rack
+            && (s.default_pending || s.resume.is_some())
+            && s.stage == Stage::Designer
+        {
             self.start_default_view(cx);
         }
         self.rack_front(cx);
@@ -501,14 +883,39 @@ impl Manager {
         if !s.ready {
             return;
         }
-        let mode = s.resume.take().unwrap_or(self.preferences.rack_view);
-        if mode != theme::RackView::Layout {
+        let mode = s
+            .resume
+            .take()
+            .unwrap_or_else(|| self.preferences.designer_view());
+        self.apply_rack_view(mode, cx);
+    }
+    fn apply_rack_view(&mut self, mode: theme::RackView, cx: &mut Context<Self>) {
+        let s = &mut self.planner;
+        s.views.menu = false;
+        s.menu = None;
+        s.sources_open = false;
+        let was_stack = s.template_stack();
+        s.spatial.enabled = mode == theme::RackView::Design;
+        s.spatial.clear_pointer();
+        if mode == theme::RackView::Layout {
+            self.close_rack_scene(cx);
+        } else {
             s.live = mode == theme::RackView::Live;
-            self.show_rack_scene(cx);
+            if !s.scene || was_stack != s.template_stack() {
+                self.show_rack_scene(cx);
+            }
         }
+        self.rack_front(cx);
     }
     fn reset_catalog_scroll(&mut self, cx: &mut Context<Self>) {
-        self.planner.collapsed.clear();
+        let replace = matches!(self.planner.batch.dialog, Some(batch::Dialog::Replace));
+        self.planner.filters_mut(replace).style = None;
+        self.planner.filters_mut(replace).collapsed.clear();
+        if replace {
+            self.planner.scroll[5].scroll_to_start();
+            cx.notify();
+            return;
+        }
         self.planner.scroll[2].scroll_to_start();
         self.rack_front(cx);
         cx.notify();
@@ -516,7 +923,16 @@ impl Manager {
     fn rack_front(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let s = &mut self.planner;
-        if self.page != Page::Rack || !s.ready || s.pending || s.preload.is_empty() {
+        if self.page == Page::ModManager && s.ready && !s.pending && s.preload.is_empty() {
+            s.editor_loading = false;
+            self.inventory_preview(cx);
+            return;
+        }
+        if !matches!(self.page, Page::Rack | Page::ModManager)
+            || !s.ready
+            || s.pending
+            || s.preload.is_empty()
+        {
             return;
         }
         let epoch = s.epoch;
@@ -529,16 +945,20 @@ impl Manager {
             };
             let model = s.find(&key).cloned();
             let game = self.discovery.game.clone();
+            let cache = s.preview_cache.clone();
             jobs.push(cx.background_spawn(async move {
-                let frame = model.and_then(|m| {
-                    let mesh = Mesh::hardware(&m, game.as_deref(), true, key.cassettes).ok()?;
-                    let mut frame = mesh.front_at(key.height, width).ok()?;
+                let image = |mut frame: image::RgbaImage| {
                     for pixel in frame.pixels_mut() {
                         pixel.0.swap(0, 2);
                     }
-                    Some(Arc::new(RenderImage::new(vec![image::Frame::new(frame)])))
+                    Arc::new(RenderImage::new(vec![image::Frame::new(frame)]))
+                };
+                let pair = model.and_then(|m| {
+                    previews::sides(cache.as_deref(), &m, game.as_deref(), &key, width).ok()
                 });
-                (key, frame)
+                let (front, back) =
+                    pair.map_or((None, None), |(a, b)| (Some(image(a)), Some(image(b))));
+                (key, front, back)
             }));
         }
         s.pending = true;
@@ -553,12 +973,43 @@ impl Manager {
                     return;
                 }
                 s.pending = false;
-                s.fronts.extend(batch);
+                for (key, front, back) in batch {
+                    if let Some(back) = back {
+                        s.backs.insert(key.clone(), back);
+                    }
+                    s.fronts.insert(key, front);
+                }
                 v.rack_front(cx);
             });
         })
         .detach();
     }
+    // Content edits may rebuild the 3D scene, but the menu belongs to the
+    // selected group. Never carry it across structural operations or racks.
+    fn edit_component(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Book) -> Result<()>) {
+        let s = &self.planner;
+        let context = s.menu.map(|anchor| {
+            (
+                anchor,
+                s.book.active,
+                s.book.current().members(anchor.0),
+                s.group_window.get(),
+                s.batch.picked.clone(),
+            )
+        });
+        self.design_change(cx, f);
+        let s = &mut self.planner;
+        if let Some((anchor, rack, members, window, picked)) = context
+            && s.error.is_none()
+            && rack == s.book.active
+            && s.book.current().members(anchor.0) == members
+        {
+            s.menu = Some(anchor);
+            s.group_window.set(window);
+            s.batch.picked = picked;
+        }
+    }
+
     fn design_change(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Book) -> Result<()>) {
         let s = &mut self.planner;
         let previous_geometry = s.scene.then(|| {
@@ -601,6 +1052,20 @@ impl Manager {
         self.rack_front(cx);
     }
 
+    fn flash_placement(&mut self, u: u8, cx: &mut Context<Self>) {
+        self.planner.last_placed = Some(u);
+        self.planner.flash = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1600))
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                v.planner.last_placed = None;
+                v.planner.selected = None;
+                v.planner.moving = None;
+                cx.notify();
+            });
+        }));
+    }
     fn place_rack(&mut self, u: u8, cx: &mut Context<Self>) {
         let s = &mut self.planner;
         if s.book.current().at(u).is_some_and(|p| p.fixed) {
@@ -608,26 +1073,37 @@ impl Manager {
             cx.notify();
             return;
         }
+        if let Some(i) = s.batch.template {
+            let template = s.book.templates[i].clone();
+            let mut first = 0;
+            self.design_change(cx, |b| {
+                first = b.edit().insert_template(&template, u)?;
+                Ok(())
+            });
+            if self.planner.error.is_none() {
+                self.flash_placement(first, cx);
+            }
+            return;
+        }
         if let Some(item) = s.selected.clone() {
             let old = s.moving;
-            let Some(u) = s.book.current().target(u, item.height, old) else {
-                s.error = Some(format!("No free {}U span at U{u}.", item.height));
+            let height = s.book.current().moving_height(old, &item);
+            let Some(u) = s.book.current().target(u, height, old) else {
+                s.error = Some(format!("No free {height}U span at U{u}."));
                 cx.notify();
                 return;
             };
             self.design_change(cx, |b| b.edit().place(u, item.clone(), old));
             if self.planner.error.is_none() {
-                self.planner.last_placed = Some(u);
+                self.flash_placement(u, cx);
             }
-            if item.tray() && self.planner.error.is_none() {
-                self.planner.selected = Some(item);
-                self.planner.moving = Some(u);
-            } else if old.is_none() {
+            if old.is_none() && self.planner.error.is_none() {
                 self.planner.selected = Some(item);
             }
         } else if let Some(d) = s.book.current().at(u) {
-            s.selected = Some(d.item.clone());
-            s.moving = Some(d.start);
+            let base = s.book.current().stack(u).map_or(d, |g| g.base);
+            s.selected = Some(base.item.clone());
+            s.moving = Some(base.start);
             s.error = None;
         } else {
             s.error = Some("Choose hardware from the catalog first.".into());
@@ -655,21 +1131,24 @@ impl Manager {
         }
     }
 
+    pub(in crate::presentation) fn toggle_sides(&mut self, cx: &mut Context<Self>) {
+        self.planner.open_sides = !self.planner.open_sides;
+        self.show_rack_scene(cx);
+        cx.notify();
+    }
     fn show_rack_scene(&mut self, cx: &mut Context<Self>) {
         if !self.planner.scene {
             self.choose_model(usize::MAX, 0, cx);
+            self.explorer.camera.zoom = 0.76;
         }
         let s = &mut self.planner;
+        s.spatial.invalidate(cx);
         s.scene_ticket = Arc::new(());
         let ticket = Arc::downgrade(&s.scene_ticket);
         let work = ticket.clone();
         s.scene = true;
         let mut parts: BTreeMap<Item, Vec<u8>> = BTreeMap::new();
-        let plan = s
-            .preview
-            .filter(|_| s.stage == Stage::Projects)
-            .and_then(|i| s.book.plans.get(i))
-            .unwrap_or_else(|| s.book.current());
+        let plan = s.scene_design();
         for device in &plan.devices {
             if s.stage == Stage::Placement && s.placement.skip(device.start, device.design_only()) {
                 continue;
@@ -684,6 +1163,8 @@ impl Manager {
             .map(|(key, slots)| (s.find(&key).cloned(), slots, key.cassettes, key.height))
             .collect::<Vec<_>>();
         let size = plan.size;
+        let stack = s.template_stack();
+        let open_sides = !stack && s.open_sides;
         let hq = true;
         let game = self.discovery.game.clone();
         let task = cx.background_spawn(async move {
@@ -691,8 +1172,15 @@ impl Manager {
             let game = game.as_deref().ok_or_else(|| {
                 anyhow::anyhow!("Choose your Uptime installation in Settings for 3D.")
             })?;
-            let mut scene = Mesh::rack(game, size, hq)?;
-            let mut missing = 0;
+            let mut scene = if stack {
+                Mesh::template()
+            } else {
+                Mesh::rack(game, size, hq)?
+            };
+            if open_sides {
+                scene.open_sides(size)?;
+            }
+            let mut missing = BTreeSet::new();
             for (model, slots, mask, height) in parts {
                 anyhow::ensure!(work.strong_count() > 0, "Closed preview");
                 if let Some(m) = model
@@ -700,10 +1188,19 @@ impl Manager {
                 {
                     scene.mount(mesh, slots, size, height)?;
                 } else {
-                    missing += slots.len();
+                    missing.extend(slots.into_iter().map(|slot| slot + 1));
                 }
             }
-            Ok::<_, anyhow::Error>((Arc::new(scene), missing))
+            let geometry = scene.rack_geometry().map_err(|e| {
+                if stack && !missing.is_empty() {
+                    anyhow::anyhow!(
+                        "No models available for this template. Check the hardware sources."
+                    )
+                } else {
+                    e
+                }
+            })?;
+            Ok::<_, anyhow::Error>((Arc::new(scene), missing, geometry))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -712,7 +1209,10 @@ impl Manager {
                     return;
                 }
                 match result {
-                    Ok((mesh, missing)) => {
+                    Ok((mesh, missing, geometry)) => {
+                        this.planner.spatial.geometry = Some(geometry);
+                        this.planner.spatial.missing = missing;
+                        let missing = this.planner.spatial.missing.len();
                         if missing > 0 {
                             this.planner.error = Some(format!(
                                 "{missing} devices have no matching model and are omitted in 3D."

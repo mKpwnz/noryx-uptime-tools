@@ -90,7 +90,9 @@ impl RenderOnce for Sidebar {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap_2()
+            .bg(ui.rgb(BG))
+            .rounded(px(8.))
+            .overflow_hidden()
             .children(self.header)
             .children(self.toolbar)
             .child(
@@ -107,9 +109,8 @@ impl RenderOnce for Sidebar {
                             .gap_1()
                             .children(self.children),
                     )
-                    .p_2()
-                    .rounded(px(8.))
-                    .bg(ui.rgb(BG)),
+                    .px(px(10.))
+                    .pb_2(),
             )
             .children(self.footer)
     }
@@ -140,21 +141,50 @@ impl SidebarGroup {
     }
 }
 impl RenderOnce for SidebarGroup {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let ui = Theme::get(cx);
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
+        let collapsed = *state.read(cx);
         div()
             .id(self.id)
+            .flex_none()
             .w_full()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(2.))
             .child(
-                ui.navigation_label(self.title, MUTED, FONT_SMALL)
+                div()
+                    .id("collapse-group")
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .h(px(28.))
+                    .mb(px(3.))
                     .px_2()
-                    .py_1()
-                    .font_weight(FontWeight::SEMIBOLD),
+                    .cursor_pointer()
+                    .rounded_sm()
+                    .hover(move |style| style.bg(ui.rgb(0x30313B)))
+                    .child(
+                        ui.navigation_label(self.title.to_uppercase(), MUTED, 11.5)
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        svg()
+                            .path(if collapsed {
+                                "chevron-right.svg"
+                            } else {
+                                "chevron-down.svg"
+                            })
+                            .size(px(13.))
+                            .text_color(ui.rgb(MUTED)),
+                    )
+                    .on_click(move |_, window, cx| {
+                        state.update(cx, |v, _| *v = !*v);
+                        window.refresh();
+                    }),
             )
-            .children(self.children)
+            .when(!collapsed, |group| group.children(self.children))
     }
 }
 
@@ -164,7 +194,9 @@ pub struct SidebarItem {
     id: ElementId,
     label: SharedString,
     icon: Option<SharedString>,
+    description: Option<SharedString>,
     badges: Vec<AnyElement>,
+    compact: bool,
     selected: bool,
     enabled: bool,
     on_click: Option<ClickHandler>,
@@ -175,11 +207,21 @@ impl SidebarItem {
             id: id.into(),
             label: label.into(),
             icon: None,
+            description: None,
             badges: Vec::new(),
+            compact: false,
             selected: false,
             enabled: true,
             on_click: None,
         }
+    }
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
     }
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon.path());
@@ -233,20 +275,29 @@ impl SidebarItem {
         let selected = self.selected;
         let debug_name = self.label.clone();
         let enabled = self.enabled;
-        let base = ui.rgb(if selected { HOVER } else { BG });
+        let base = ui.rgb(if selected && ui.dark {
+            0x303845
+        } else if selected {
+            HOVER
+        } else {
+            BG
+        });
         crate::motion::background(
             div()
                 .id(self.id)
                 .debug_selector(move || format!("sidebar-row-{debug_name}"))
-                .h(px(32.))
+                .when(self.description.is_none(), |row| {
+                    row.h(px(if self.compact { 30. } else { 36. }))
+                })
+                .when(self.description.is_some(), |row| row.py(px(7.)))
                 .flex_none()
                 .w_full()
                 .min_w_0()
-                .px_2()
+                .px(px(11.))
                 .rounded(px(4.))
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(px(10.))
                 .bg(base)
                 .opacity(if enabled { 1. } else { 0.5 })
                 .when(enabled, |row| row.cursor_pointer())
@@ -264,9 +315,24 @@ impl SidebarItem {
                     )
                 })
                 .child(
-                    ui.navigation_label(self.label, TEXT, FONT_META)
+                    div()
                         .flex_1()
-                        .min_w_0(),
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(
+                            ui.navigation_label(self.label, TEXT, FONT_META)
+                                .when(self.description.is_none(), |label| label.truncate())
+                                .font_weight(if selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                }),
+                        )
+                        .when_some(self.description, |col, line| {
+                            col.child(ui.label(line, MUTED, 12.).line_height(px(16.)))
+                        }),
                 )
                 .when(!self.badges.is_empty(), |row| {
                     row.child(
@@ -279,7 +345,11 @@ impl SidebarItem {
                     )
                 }),
             base,
-            if enabled { ui.rgb(HOVER) } else { base },
+            if enabled && !selected {
+                ui.rgb(if ui.dark { 0x282f39 } else { HOVER })
+            } else {
+                base
+            },
             0.,
         )
         .enabled(enabled)

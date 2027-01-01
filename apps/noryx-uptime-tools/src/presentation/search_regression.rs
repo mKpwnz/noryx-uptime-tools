@@ -9,15 +9,18 @@ fn typing_filters_the_real_sidebar_immediately_and_clearing_restores_entries(
 ) {
     cx.update(input::bind);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        Manager::with_preferences(
+        let mut manager = Manager::with_preferences(
             window,
             cx,
             WindowAppearance::Dark,
             theme::Preferences::default(),
-        )
+        );
+        manager.applied_caption = Some(manager.preferences.appearance.dark(window.appearance()));
+        manager
     });
     view.update(cx, |this, _| {
         this.page = super::Page::ModManager;
+        this.library_search_open = true;
         for (index, name) in ["Campus Build", "Garage Lab"].into_iter().enumerate() {
             this.discovery.saves.push(SaveEntry {
                 path: format!("synthetic-{index}.save").into(),

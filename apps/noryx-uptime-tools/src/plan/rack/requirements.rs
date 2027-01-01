@@ -5,6 +5,7 @@ use super::*;
 pub struct Changes {
     pub lines: Vec<String>,
     pub scripts: Vec<String>,
+    pub cable_advisories: usize,
     fingerprints: Vec<String>,
 }
 pub struct Inspection {
@@ -213,6 +214,7 @@ pub(super) fn resolve(
             "Unsupported script or runtime for {id}. Only verified Lua packs can be reloaded."
         );
         let validation = packs::validate(sdk, pack)?;
+        changes.cable_advisories += validation.warnings.len();
         let next = packs::active(pack, &validation)?;
         selection.select(pack);
         selection.packs.push(pack.clone());

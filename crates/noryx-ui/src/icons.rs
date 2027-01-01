@@ -123,12 +123,13 @@ impl Icon {
     }
 }
 impl RenderOnce for Icon {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         svg()
             .path(self.name.path())
             .size(px(self.size))
             .flex_none()
-            .when_some(self.color, |icon, color| icon.text_color(color))
+            // GPUI paints an SVG only if its own style contains a color.
+            .text_color(self.color.unwrap_or_else(|| window.text_style().color))
     }
 }
 

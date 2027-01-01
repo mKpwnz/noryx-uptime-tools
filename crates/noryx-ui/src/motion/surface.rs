@@ -8,6 +8,28 @@ struct State {
     hovered: bool,
 }
 
+impl State {
+    fn retarget(&mut self, on: bool, now: Instant, duration: Duration) {
+        let target = if on { 1. } else { 0. };
+        if self.tween.to == target {
+            return;
+        }
+        let (current, _) = self.tween.value(now);
+        // Give fast pointer sweeps a visible first frame. The remaining tint
+        // eases in, and the previous row fades quickly without leaving a trail.
+        self.tween = Tween {
+            from: if on { current.max(0.8) } else { current },
+            to: target,
+            start: now,
+            duration: if on {
+                duration
+            } else {
+                duration.min(OPTION_HOVER_DURATION)
+            },
+        };
+    }
+}
+
 pub struct Control {
     element: Option<Stateful<Div>>,
     id: ElementId,
@@ -18,7 +40,7 @@ pub struct Control {
     active_hover: bool,
     enabled: bool,
     duration: Duration,
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(test, any(windows, target_os = "linux")))]
     probe: Option<Rc<RefCell<Probe>>>,
 }
 impl Control {
@@ -34,7 +56,7 @@ impl Control {
             active_hover: false,
             enabled: true,
             duration: Duration::from_millis(120),
-            #[cfg(all(test, target_os = "linux"))]
+            #[cfg(all(test, any(windows, target_os = "linux")))]
             probe: None,
         }
     }
@@ -136,34 +158,42 @@ impl Element for Control {
             });
             {
                 let mut state = state.borrow_mut();
-                let target = if state.hovered || active_hover {
-                    1.
-                } else {
-                    0.
-                };
-                if state.tween.to != target {
-                    let (current, _) = state.tween.value(now);
-                    state.tween = Tween {
-                        from: current,
-                        to: target,
-                        start: now,
-                        duration,
-                    };
-                }
+                let on = self.enabled && (state.hovered || active_hover);
+                state.retarget(on, now, duration);
             }
             let (amount, active) = state.borrow().tween.value(now);
             if !self.forced_hover && active && state.borrow().tween.from != state.borrow().tween.to
             {
                 window.request_animation_frame();
             }
-            let amount = if self.forced_hover { 1. } else { amount };
-            let color = self.base.blend(self.hover.opacity(amount));
-            #[cfg(all(test, target_os = "linux"))]
+            let amount = if !self.enabled {
+                0.
+            } else if self.forced_hover {
+                1.
+            } else {
+                amount
+            };
+            // GPUI blend preserves the base alpha until its overlay is opaque.
+            // Interpolate premultiplied colors so transparent menu rows also
+            // become visible on the first frame and fade smoothly on exit.
+            let color = if amount <= 0. {
+                self.base
+            } else if amount >= 1. {
+                self.hover
+            } else {
+                let weight = self.hover.a * amount;
+                let alpha = self.base.a * (1. - amount) + weight;
+                self.base
+                    .blend(self.hover.alpha(weight / alpha.max(f32::EPSILON)))
+                    .alpha(alpha)
+            };
+            #[cfg(all(test, any(windows, target_os = "linux")))]
             if let Some(probe) = &self.probe {
                 let mut probe = probe.borrow_mut();
                 probe.state = Some(state.clone());
                 probe.applied = Some(color);
             }
+            let enabled = self.enabled;
             let hover_state = state.clone();
             let root = if self.border {
                 root.border_color(color)
@@ -174,15 +204,11 @@ impl Element for Control {
                 .on_hover(move |hovered, window, _| {
                     let mut state = hover_state.borrow_mut();
                     if state.hovered != *hovered {
-                        let now = Instant::now();
-                        let (current, _) = state.tween.value(now);
                         state.hovered = *hovered;
-                        state.tween = Tween {
-                            from: current,
-                            to: if *hovered || active_hover { 1. } else { 0. },
-                            start: now,
-                            duration,
-                        };
+                        if !enabled {
+                            return;
+                        }
+                        state.retarget(*hovered || active_hover, Instant::now(), duration);
                         window.refresh();
                     }
                 })
@@ -215,11 +241,11 @@ impl Element for Control {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 #[derive(Default)]
 struct Probe {
     state: Option<Rc<RefCell<State>>>,
     applied: Option<Hsla>,
 }
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod regression;

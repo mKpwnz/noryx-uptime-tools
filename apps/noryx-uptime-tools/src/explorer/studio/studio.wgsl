@@ -1,5 +1,6 @@
 struct Camera {
     rotation: mat3x3f,
+    offset: vec4f,
     frame: vec4f,
     viewport: vec4f,
 }
@@ -18,7 +19,7 @@ struct Surface {
 @vertex
 fn vertex(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f,
           @location(3) color: vec4f, @location(4) params: vec4f, @builtin(instance_index) slot: u32) -> Surface {
-    let v = camera.rotation * (p + vec3f(0.0, f32(slot)*params.z, 0.0));
+    let v = camera.offset.xyz + camera.rotation * (p + vec3f(0.0, f32(slot)*params.z, 0.0));
     let distance = 3.5 - v.z;
     let screen = 2.0 * (v.xy * camera.frame.xy + camera.frame.zw * distance);
     var clip = vec4f(screen, 1.6 * (distance - 2.0), distance);

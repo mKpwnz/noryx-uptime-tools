@@ -705,7 +705,12 @@ impl Surface<'_> {
 }
 impl Mesh {
     pub(crate) fn vanilla(game: &Path, preview: Preview<'_>) -> Result<Self> {
-        Self::vanilla_quality(game, preview, false)
+        match preview {
+            Preview::Render("rack_24u_half") => Self::rack(game, 24, false),
+            Preview::Render("rack_42u_full") => Self::rack(game, 42, false),
+            Preview::Render("rack_48u_full") => Self::rack(game, 48, false),
+            _ => Self::vanilla_quality(game, preview, false),
+        }
     }
     pub(crate) fn installed(game: &Path, preview: Preview<'_>) -> bool {
         let path = game.join("Uptime.pck");

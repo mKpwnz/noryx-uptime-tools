@@ -1,7 +1,22 @@
 # NORYX | Uptime Tools roadmap
 
 ## Rack Studio backlog
-- [ ] Interactive 3D designer. Place, move and remove hardware in the 3D rack with the same slot targeting, collision checks, fixed presets and undo as the front layout. Keep both views synchronized.
+
+### v0.2 · Islands redesign
+
+- [ ] **Keep components visible after mod updates.** Reproduce the case where a mounted component disappears until its style is selected again. Verify that a catalog refresh and reopening the design both restore the matching model and style automatically after a compatible mod update. Preserve placement and labels. Flag missing or ambiguous variants without silently substituting another SKU.
+- [ ] **Select hardware from the rear and open sides in 3D Design.** Left-click to select the visible component and right-click to open its context menu from the front, rear or either open side. Check multi-U devices and oblique views. Closed side panels must block clicks through them. Camera angle must not change the mounting side.
+
+### v0.2 · Rear covers and clearance
+
+- [ ] Give the flat designer and interactive 3D view one **Front / Rear** mounting selector. Keep U1 at the bottom, mirror the rear rail order, and keep the same selected unit when changing sides. A catalog image flip only changes the thumbnail. Orbiting the camera must never change where a click mounts hardware.
+- [ ] Store the face per placement and key selection, movement, hit testing, group operations and undo by face and U. Read existing designs as Front. Version the portable formats before storing two devices at the same U. Preserve side and spacing through project, rack and template import, duplication and export.
+- [ ] Use a single clearance calculation for both views. Reserve every U covered by a server on both sides. A shallow switch can share its U with an eligible rear cover if chassis depth, cover intrusion, rail spacing and connector clearance permit it. Reject deep switches and unknown fits with a reason. Check all units of multi-U items and both placement orders. Block overlaps on the same side.
+- [ ] On hover and drag, mark unavailable U positions and obstructed ports. Show the blocking device, side, U range and reason. Use the actual connector locations where known. Preserve live ports and cables. Unknown geometry must not be presented as clear. Rotate the actual cover to the rear rail in 3D, including labels and selection.
+- [ ] Verify which cover SKUs allow rear mounting in an isolated runner fixture. The installed SDK snapshot schema `CableManagerView.face` distinguishes Front and Rear for blanks. Other units report Front. A cable manager or guide does not qualify solely by name. The current Tools `RackItem` request in `plan/rack.rs` sends delivery, rack and start U without a face. Require proof of the face after purchase and reload before enabling save placement. Never silently relocate a rear design to the front.
+- [ ] Test an eligible cover behind a short switch, a server, a deep switch, a blocked port, a missing depth, adjacent free units, a 2U overlap, drag, undo, old files and fresh reload. Compare occupancy and device identity between both designers. Verify placement price and unchanged existing equipment on synthetic snapshots.
+
+- [ ] Validate the v0.2.0-rc1 **3D Design** experiment, including groups, templates, style families, batch replacement and multi-angle selections, with users before integration. Check rail targeting at different zoom levels, dragging multi-unit devices, collision hints, preset locks and undo across views.
 
 ## v0.1.12 release checklist
 - [x] Support standalone Lua mods in New run. Check both Auto LACP sources and verify a local synthetic world on reload.

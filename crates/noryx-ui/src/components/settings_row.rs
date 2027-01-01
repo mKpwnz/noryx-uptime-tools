@@ -11,10 +11,17 @@ impl Theme {
     ) -> Div {
         let ui = *self;
         div()
-            .p_4()
-            .mb_2()
+            .px_3()
+            .py_2()
+            .min_h(px(54.))
+            .mb(px(3.))
             .rounded(px(4.))
-            .bg(ui.rgb(BG))
+            .bg(if ui.islands && ui.dark {
+                ui.rgb(0x20242c)
+            } else {
+                ui.rgb(BG).blend(ui.rgb(SURFACE).opacity(0.55))
+            })
+            .when(ui.islands, |r| r.hover(move |h| h.bg(ui.rgb(0x30313B))))
             .flex()
             .items_center()
             .gap_6()
@@ -23,10 +30,18 @@ impl Theme {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        ui.navigation_label(SharedString::from(title.to_owned()), TEXT, FONT_BODY)
-                            .font_weight(FontWeight::MEDIUM),
+                        ui.navigation_label(
+                            SharedString::from(title.to_owned()),
+                            TEXT,
+                            if ui.islands { 14. } else { FONT_BODY },
+                        )
+                        .font_weight(if ui.islands {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        }),
                     )
-                    .child(ui.meta(description).mt_2()),
+                    .child(ui.label(description, MUTED, 13.).mt(px(2.))),
             )
             .child(control)
     }
@@ -38,7 +53,6 @@ impl Theme {
             .gap_1()
             .max_w(px(360.))
             .child(self.label(value, TEXT, FONT_BODY))
-            .child(self.label("Read only", MUTED, FONT_SMALL))
     }
     pub fn info_row(
         &self,

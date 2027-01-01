@@ -1,14 +1,28 @@
 # NORYX | Uptime Tools
 
+The local Home preview adds a grouped navigation bar, command search (Ctrl K) and a compact footer. The version opens Updates. Home keeps up to 64 recent snapshots, rack designs and models with timestamps, pins and the selected category in `home-v1.json` beside the local settings. The search field resets on launch. Opening a reference checks the current source first. Tools opens Home directly. The Savegame editor and Rack Studio share hardware images prepared on first entry to either tool.
+
 Edit your Uptime snapshots, manage their hardware mods or create a sandbox with the map, starting money and EDD you choose.
 
 [Downloads](https://github.com/mKpwnz/noryx-uptime-tools/releases/latest) · [v0.1.12 release notes](docs/RELEASE_NOTES.md) · [Roadmap](docs/ROADMAP.md)
 
 **Both macOS builds — Apple Silicon (ARM64) and Intel (x64) — are EXPERIMENTAL.** Startup and game integration are unverified. See the platform notes below before downloading.
 
-## Local preview · v0.1.33
+## Local preview · v0.2.0-rc1
 
-[Rack Studio](docs/RACK_PLANNER.md) organizes designs in a searchable project tree. Select a rack to preview its layout, 3D model or device list. **Open rack** starts the designer. **Place rack in savegame** starts an independent purchase review. Preview racks, drag them into folders and edit several designs in separate windows. Select multiple PNG views, including a labelled plan and a combined gallery. The output folder opens after export. The catalog groups hardware by height and filters by type and source. **Placement** checks the selected snapshot against the installed runner. Review the 3D rack, front layout and itemized prices together, then verify the highlighted destinations and their slot numbers before simulating a purchase. Blanking panels and cable managers are priced per installed unit. It can add or update required installed hardware mods with your approval and purchase devices for a compatible rack while retaining recognized preinstalled hardware in a verified snapshot copy. The original remains unchanged.
+This Windows development preview uses the Islands controls and a shared hardware preview cache for Rack Studio and Savegame editor. **New run** includes **Scenarios** and **Sandbox**. The savegame library keeps saves and snapshots side by side. The savegame list shows the latest day, local save time and customer count. The Beta badge identifies the branch. Select a table heading to cycle through ascending, descending and original order. Use the toolbar to filter types, change row spacing or clear the current table.
+
+Mod Explorer indexes the source tree before expansion. The Properties tabs show a fixed front view, specifications, ports and package details. Drag to orbit and hold Shift while dragging to pan. The dotted background stays visible. Fit recenters the camera. The Markers switch is in Properties.
+
+Rack Studio pairs the mounting plan with the hardware catalog. Click the colored dots to choose a finish or right-click a mounted device to edit it. The bottom bar shows usage, estimated cost and Save design. To move the application folder, return to Projects, close detached designers and use Settings → General → Change folder. Confirm the empty destination with Move files. Tools verifies the new copies before removing the managed originals.
+
+On first launch choose an [application folder](docs/RACK_PLANNER.md#studio-files). Copy existing designs once or start fresh. The source of the initial import stays intact. Before editing an older library with RC1, keep a separate copy if you need to use older builds. The next library write upgrades its index and managed documents to the binary format. Share projects, racks and templates as `.nxp`, `.nxr` and `.nxt` files. The import review compares Uptime versions and required mods with the local catalog.
+
+Build locally with `./build.ps1 -DevOnly`. The versioned Windows executable goes into `dev/v0.2.0-rc1/`. This mode runs the workspace checks and skips public packaging.
+
+Rack Studio inserts templates as individual devices while preserving their spacing, names and cassette settings. It combines the group rack and device actions in one movable window. Menus respond immediately to hover, enabled selects show a pointer and Trash supports permanent removal with confirmation. Contiguous groups move as a single unit with a shared label and a full-height preview. The designer includes compact template cards, rack height guides and rail-aligned 3D selection volumes, icon-based device menus, F2 rename, Delete confirmation, grouped moves and removal, reusable group templates, same-height replacement and built-in NORYX styles with a preview dropdown. The 3D designer preserves hardware finishes in its placement preview and lets you hide side panels. Green indicates a free span, red a conflict and blue an installed device. Choose the view or edit defaults from one selector. It retains direct 3D editing, cross-project copies and a 30-day trash folder.
+
+[Rack Studio](docs/RACK_PLANNER.md) organizes designs in a searchable project tree. Select a rack to preview its layout, 3D model or device list. **Open** starts the designer. **Open in new Window** opens a separate designer. **Place in Save** starts an independent purchase review. Preview racks, drag them into folders and edit several designs in separate windows. Select multiple PNG views, including a labelled plan and a combined gallery. The output folder opens after export. The catalog groups hardware by height and filters by type and source. **Placement** checks the selected snapshot against the installed runner. Review the 3D rack, front layout and itemized prices together, then verify the highlighted destinations and their slot numbers before simulating a purchase. Blanking panels and cable managers are priced per installed unit. It can add or update required installed hardware mods with your approval and purchase devices for a compatible rack while retaining recognized preinstalled hardware in a verified snapshot copy. The original remains unchanged.
 
 ## New in v0.1.12
 
@@ -22,11 +36,11 @@ Savegame editor and Rack Studio list Stable and Beta saves separately. For snaps
 
 **New run** now supports standalone Lua mods such as **Auto LACP**. Add one Local or Workshop copy to a new scenario, check the version and choose **Allow Lua for this run** only if you trust the mod. Switching copies clears permission.
 
-**Refresh mod list** updates the shared catalog in New run, Mod Explorer and the editor after you install or change a pack. Finish pending mod edits first. Refreshing clears an unfinished New run selection.
+**Source update → Mods** updates the shared catalog in New run, Mod Explorer and the editor after you install or change a pack. Finish pending mod edits first. Refreshing clears an unfinished New run selection.
 
 Snapshots can now load when a mod is installed both locally and through Steam. Tools matches each saved mod by ID, version and content hash. For new additions, select the copy you intend to use. The [compatibility guide](docs/RUNS_AND_COMPATIBILITY.md) explains how to inspect a newer snapshot and why individual settings can be read-only.
 
-In **New run**, filter by Vanilla, Local or Workshop and select a scenario in its package group. The second step shows **Installed mods** and **In this run**. Check the required packs and add only the extras you want. Review the Lua list and allow scripts only for packs you trust. **Create savegame** verifies the run with Uptime and leaves your global mod selection alone. Use **New sandbox** for a custom start.
+In **New run**, filter by Vanilla, Local or Workshop and select a scenario in its package group. The second step shows **Installed mods** and **In this run**. Check the required packs and add only the extras you want. Review the Lua list and allow scripts only for packs you trust. **Create savegame** verifies the run with Uptime and leaves your global mod selection alone. Use **New run → Sandbox** for a custom start.
 
 The editor recognizes Uptime 0.2.1 and 0.2.2 snapshots and checks the structure before allowing edits. [Compatibility and local checks](docs/RUNS_AND_COMPATIBILITY.md) describe what happens if a newer format changes.
 
@@ -60,7 +74,7 @@ Adding a hardware pack does not replace your current scenario or add its custome
 
 ## Create a sandbox
 
-Choose a map, title, starting money, seed and EDD in **New sandbox**. Starting connections and available upgrades follow your selected EDD automatically. The new world has no customers, servers or switches; fixed map infrastructure and your chosen EDD remain.
+Choose a map, title, starting money, seed and EDD in **New run → Sandbox**. Starting connections and available upgrades follow your selected EDD automatically. The new world has no customers, servers or switches; fixed map infrastructure and your chosen EDD remain.
 
 ![Sandbox setup and automatic connection upgrades](docs/screenshots/04-sandbox-creator.png)
 
@@ -69,7 +83,7 @@ Choose a map, title, starting money, seed and EDD in **New sandbox**. Starting c
 1. Download your platform's file from [Releases](https://github.com/mKpwnz/noryx-uptime-tools/releases/latest), then run it from a writable folder.
 2. Open **Savegame editor**, choose a run and snapshot, and make your changes. Fields start locked. Choose **Edit**, then **Apply** to stage a value.
 3. Use the central **Review changes**, then **Save snapshot**, to write the new copy. Keep the backup and load the copy in Uptime to verify it.
-4. Or use **New sandbox** to start a fresh world. If game detection fails, check **Settings → Game & mods**.
+4. Or use **New run → Sandbox** to start a fresh world. If game detection fails, check **Settings → Game & mods**.
 
 On Linux, enable **Properties → Permissions → Executable as Program** once after downloading the AppImage. Browsers do not preserve execute permissions. On macOS, open the DMG and copy **NORYXUptimeTools.app** to Applications; experimental builds are not notarized and may be blocked by system security.
 

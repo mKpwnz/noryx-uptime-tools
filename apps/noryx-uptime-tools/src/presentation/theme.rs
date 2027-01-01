@@ -31,12 +31,14 @@ pub(super) enum RackView {
     #[default]
     Live,
     Scene,
+    Design,
 }
 impl RackView {
-    pub const OPTIONS: [(&'static str, Self); 3] = [
+    pub const OPTIONS: [(&'static str, Self); 4] = [
         ("Layout", Self::Layout),
         ("Live 3D", Self::Live),
         ("3D only", Self::Scene),
+        ("3D Design", Self::Design),
     ];
 }
 
@@ -46,6 +48,9 @@ pub(super) struct Preferences {
     pub appearance: Mode,
     pub avatars: bool,
     pub rack_view: RackView,
+    pub rack_labels: Option<bool>,
+    pub rack_labels_3d: Option<bool>,
+    pub rack_interactive: bool,
 }
 
 impl Default for Preferences {
@@ -54,13 +59,39 @@ impl Default for Preferences {
             appearance: Mode::System,
             avatars: true,
             rack_view: RackView::default(),
+            rack_labels: None,
+            rack_labels_3d: None,
+            rack_interactive: false,
         }
     }
 }
 
 impl Preferences {
+    pub(super) fn labels_3d(&self) -> bool {
+        self.rack_labels_3d.or(self.rack_labels).unwrap_or(true)
+    }
+
+    pub fn designer_view(&self) -> RackView {
+        if self.rack_interactive && self.rack_view == RackView::Scene {
+            RackView::Design
+        } else {
+            self.rack_view
+        }
+    }
+
+    pub fn set_designer_view(&mut self, mode: RackView) {
+        // Keep settings readable by the RC, which only knows the first three views.
+        self.rack_interactive = mode == RackView::Design;
+        self.rack_view = if self.rack_interactive {
+            RackView::Scene
+        } else {
+            mode
+        };
+    }
+
     fn path() -> Option<PathBuf> {
-        crate::avatars::cache_directory().map(|directory| directory.with_file_name("settings.json"))
+        super::planner::storage::application_folder()
+            .map(|directory| directory.join("settings.json"))
     }
 
     pub fn load() -> Self {
@@ -73,6 +104,10 @@ impl Preferences {
     pub fn save(&self) -> Result<()> {
         let path =
             Self::path().ok_or_else(|| anyhow::anyhow!("Local settings directory unavailable"))?;
+        self.save_to(path)
+    }
+
+    pub fn save_to(&self, path: PathBuf) -> Result<()> {
         let directory = path
             .parent()
             .ok_or_else(|| anyhow::anyhow!("Settings directory missing"))?;
@@ -111,8 +146,7 @@ impl Ui {
         cx.set_global(self);
     }
     pub fn brand(&self, width: f32, notice: Option<AnyElement>) -> Div {
-        self.0
-            .brand(width, notice, "Uptime Tools", env!("CARGO_PKG_VERSION"))
+        self.0.brand(width, notice, "Uptime Tools", "")
     }
 }
 
@@ -179,17 +213,14 @@ mod tests {
         assert!(!preferences.avatars);
         assert_eq!(preferences.rack_view, super::RackView::Live);
         for (_, view) in super::RackView::OPTIONS {
-            let settings = Preferences {
-                rack_view: view,
-                ..preferences.clone()
-            };
+            let mut settings = preferences.clone();
+            settings.set_designer_view(view);
+            settings.rack_labels = Some(false);
             let saved = serde_json::to_string(&settings).unwrap();
-            assert_eq!(
-                serde_json::from_str::<Preferences>(&saved)
-                    .unwrap()
-                    .rack_view,
-                view
-            );
+            let loaded = serde_json::from_str::<Preferences>(&saved).unwrap();
+            assert_eq!(loaded.designer_view(), view);
+            assert_eq!(loaded.rack_labels, Some(false));
+            assert_ne!(loaded.rack_view, super::RackView::Design);
         }
         assert!(
             !serde_json::to_string(&preferences)

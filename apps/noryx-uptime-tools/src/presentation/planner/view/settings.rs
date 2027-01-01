@@ -24,45 +24,11 @@ impl Manager {
                 });
             }));
         let copy = ui
-            .button("rack-copy", "Duplicate", false, true)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.design_change(cx, |b| {
-                    let mut next = b.current().clone();
-                    next.name =
-                        format!("{} · Copy", next.name.chars().take(57).collect::<String>());
-                    b.active = b.plans.len();
-                    b.plans.push(next);
-                    Ok(())
-                })
-            }));
+            .button("rack-copy", "Duplicate…", false, true)
+            .on_click(cx.listener(|v, _, _, cx| v.duplicate_design(v.planner.book.active, cx)));
         let delete = ui
-            .button_variant(
-                "rack-delete",
-                if s.confirm {
-                    "Confirm delete"
-                } else {
-                    "Delete"
-                },
-                if s.confirm {
-                    ButtonVariant::Danger
-                } else {
-                    ButtonVariant::Ghost
-                },
-                ControlSize::Small,
-                true,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                if !this.planner.confirm {
-                    this.planner.confirm = true;
-                    cx.notify();
-                    return;
-                }
-                this.design_change(cx, |b| {
-                    b.delete_current();
-                    Ok(())
-                })
-            }));
-
+            .button("rack-delete", "Delete…", false, s.original.is_none())
+            .on_click(cx.listener(|v, _, _, cx| v.delete_design(v.planner.book.active, cx)));
         let mut sizes = div().flex().gap_2();
         for height in SIZES {
             sizes = sizes.child(

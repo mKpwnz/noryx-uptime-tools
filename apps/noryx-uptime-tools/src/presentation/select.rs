@@ -76,7 +76,8 @@ impl State {
                         .iter()
                         .find(|(s, _)| *s == label.as_ref())
                 {
-                    this.preferences.rack_view = *mode;
+                    this.preferences.set_designer_view(*mode);
+                    this.update_rack_defaults();
                     this.remember_preferences();
                     cx.notify();
                 }
@@ -118,16 +119,30 @@ impl Manager {
         let Some(field) = self.editor.beta.fields.get(index) else {
             return;
         };
-        let save::analysis::FieldKind::Choice(choices) = &field.definition.kind else {
-            return;
+        use save::analysis::FieldKind;
+        let (values, selected): (Vec<SharedString>, _) = match &field.definition.kind {
+            FieldKind::Choice(choices) => (
+                choices.iter().cloned().map(Into::into).collect(),
+                choices
+                    .iter()
+                    .position(|choice| choice == &field.draft)
+                    .map(IndexPath::new),
+            ),
+            FieldKind::Bool | FieldKind::Unlock(_) => {
+                let options = if matches!(field.definition.kind, FieldKind::Bool) {
+                    ["Disabled", "Enabled"]
+                } else {
+                    ["No", "Yes"]
+                };
+                (
+                    options.into_iter().map(Into::into).collect(),
+                    Some(IndexPath::new(usize::from(field.draft == "true"))),
+                )
+            }
+            _ => return,
         };
-        let values: Vec<SharedString> = choices.iter().cloned().map(Into::into).collect();
-        let selected = choices
-            .iter()
-            .position(|choice| choice == &field.draft)
-            .map(IndexPath::new);
         let state = cx.new(|cx| SelectState::new(values, selected, window, cx));
-        cx.subscribe_in(&state, window, move |this, _, event, _, cx| {
+        cx.subscribe_in(&state, window, move |this, _, event, window, cx| {
             if this.is_busy() {
                 return;
             }
@@ -139,6 +154,15 @@ impl Manager {
                     .get_mut(index)
                     .filter(|field| field.editing)
             {
+                if matches!(
+                    field.definition.kind,
+                    FieldKind::Bool | FieldKind::Unlock(_)
+                ) {
+                    if (field.draft == "true") != matches!(value.as_ref(), "Yes" | "Enabled") {
+                        this.beta_action(index, beta_ui::Action::Toggle, window, cx);
+                    }
+                    return;
+                }
                 field.draft = value.to_string();
                 this.plan = None;
                 cx.notify();
@@ -147,11 +171,24 @@ impl Manager {
         .detach();
         self.editor.beta.fields[index].choice = Some(state);
     }
+    pub(super) fn sync_designer_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = self.preferences.designer_view();
+        let index = theme::RackView::OPTIONS
+            .iter()
+            .position(|(_, v)| *v == mode)
+            .map(IndexPath::new);
+        self.select
+            .rack_view
+            .update(cx, |state, cx| state.set_selected_index(index, window, cx));
+    }
     pub(super) fn sync_select_controls(&mut self, cx: &mut Context<Self>) {
         if !self.select.dismiss {
             return;
         }
         self.select.dismiss = false;
+        if let Some(state) = &self.explorer.source_picker {
+            state.update(cx, |v, cx| v.dismiss(cx));
+        }
         self.select
             .project_sort
             .update(cx, |state, cx| state.dismiss(cx));
@@ -196,13 +233,24 @@ impl Manager {
         let frame = div()
             .id(SharedString::from(id.clone()))
             .debug_selector(move || id.clone())
-            .w(px(220.))
+            .w(px(match target {
+                Target::Appearance => 148.,
+                Target::ProjectSort => 144.,
+                Target::RackView => 188.,
+                Target::Beta(_) => 220.,
+            }))
+            .when(matches!(target, Target::Beta(_)), |v| v.w_full())
             .h(px(noryx_ui::ControlSize::Default.height()))
             .flex_none();
         match state {
             Some(state) => frame.child(
                 Select::new(state)
+                    .islands(true)
                     .placeholder(label)
+                    .text_size(px(14.))
+                    .px_2()
+                    .h(px(32.))
+                    .rounded(px(4.))
                     .menu_width(px(240.))
                     .with_size(noryx_ui::catalog::controls::Size::Medium)
                     .disabled(self.is_busy()),

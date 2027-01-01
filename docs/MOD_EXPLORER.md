@@ -1,15 +1,15 @@
-# Mod Explorer and snapshot analysis · v0.1.12
+# Mod Explorer and snapshot analysis · v0.2.0-rc1
 
 **Mod Explorer** now computes face normals for GLB parts that omit them. Modular Collection previews such as MC-B11 retain the original textures and colours.
 
 ## Browse local hardware
 
-1. Open **Mod Explorer**. Tools reads the shared local and Workshop catalog in the background at startup. Use **Refresh mod list** or Ctrl+R after changing packs. This also resets the New run selection.
-2. Expand **Sources**, choose **Vanilla** or a specific local or Steam source and expand a category such as **Blanking panel**. The first pass reads manifests. Opening a source loads product specifications. Searching requests the remaining catalogs one at a time. Only selecting a product loads its mesh. Try `arm64 10g` or `qsfp28`. Clear search to return to the previous tree.
-3. Drag with the left or middle mouse button to orbit through a full revolution. Hold **Shift** while dragging to pan. Use the wheel or **Ctrl** + drag to zoom. **Fit** recenters the current angle. Double-click to reset the camera. **Markers** shows saved indicator locations, independent of live device state.
-4. **Details** lists its source, declared requirements and local conflicts. With a snapshot selected, it also compares saved versions and shows reverse dependencies that can be resolved from matching installed manifests. Installation alone does not mean a mod is active in the save.
+1. Open **Mod Explorer**. Tools reads the shared local and Workshop catalog in the background at startup. Use **Source update → Mods** or Ctrl+R after changing packs. This also resets the New run selection.
+2. Expand **Sources**, choose **Vanilla** or a specific local or Steam source and expand a category such as **Blanking panel**. Tools reads specification metadata automatically, prioritizing expanded sources. A pending count shows an ellipsis. Only selecting a product loads its mesh. Try `arm64 10g` or `qsfp28`. Clear search to return to the previous tree.
+3. Drag with the left or middle mouse button to orbit through a full revolution. Hold **Shift** while dragging to pan. Use the wheel or **Ctrl** + drag to zoom. **Fit** recenters the current angle. Double-click to reset the camera. Click the cube for a top view. The dotted background stays visible. Use the image control to change rendering resolution. **Properties → Markers** shows saved indicator locations, independent of live device state.
+4. **Properties → Details** lists its source, declared requirements and local conflicts. With a snapshot selected, it also compares saved versions and shows reverse dependencies that can be resolved from matching installed manifests. Installation alone does not mean a mod is active in the save.
 
-**Browse Steam Workshop** opens the official Uptime Workshop with the current search terms. An individual item link appears when its ID can be resolved. Subscriptions remain in Steam. Use **Savegame editor → Mods** to prepare a change to a specific snapshot. The editor still performs its own strict validation.
+An individual Steam Workshop link appears in Details when its ID can be resolved. Subscriptions remain in Steam. Use **Savegame editor → Mods** to prepare a change to a specific snapshot. The editor still performs its own strict validation.
 
 ## Vanilla models
 

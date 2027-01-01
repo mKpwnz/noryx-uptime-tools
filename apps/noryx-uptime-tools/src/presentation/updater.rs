@@ -155,53 +155,6 @@ impl Manager {
         self.open_page(self.updater.return_page);
         cx.notify();
     }
-    pub(super) fn header_brand(&self, window: &Window) -> Div {
-        let dev = crate::build_info::DEV_BUILD;
-        let local = crate::update::test_mode::active();
-        let notice = (dev || local).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .items_end()
-                .gap_1()
-                .children(dev.then(|| {
-                    self.ui
-                        .badge("DEV BUILD", false)
-                        .variant(noryx_ui::BadgeVariant::Warning)
-                }))
-                .children(local.then(|| self.ui.badge("LOCAL TEST", false)))
-                .into_any_element()
-        });
-        self.ui.brand(
-            if window.viewport_size().width < px(840.) && !crate::build_info::DEV_BUILD {
-                180.
-            } else {
-                layout::LIBRARY_HEADER_WIDTH
-            },
-            notice,
-        )
-    }
-    pub(super) fn header_update(&self, window: &Window, cx: &Context<Self>) -> Option<Control> {
-        self.updater.available.as_ref()?;
-        let compact = window.viewport_size().width < px(1780.);
-        Some(
-            self.ui
-                .navigation_action(
-                    "menu-review-update",
-                    if compact {
-                        "Update"
-                    } else {
-                        "Update available"
-                    },
-                    "refresh.svg",
-                )
-                .debug_selector(|| "menu-updates".into())
-                .opacity(if self.is_busy() { 0.45 } else { 1. })
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.navigate(Page::Updates, window, cx)),
-                ),
-        )
-    }
     pub(super) fn updates_settings(&self, cx: &Context<Self>) -> Div {
         let label = if self.updater.checking {
             "Checking…"

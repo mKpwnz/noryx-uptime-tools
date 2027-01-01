@@ -1,5 +1,10 @@
 use super::*;
 use crate::library;
+use noryx_ui::{
+    icons::{Icon, IconName},
+    sidebar::{Sidebar, SidebarGroup, SidebarItem},
+    tooltip::text as tip,
+};
 
 impl Manager {
     fn select_group(&mut self, id: String, cx: &mut Context<Self>) {
@@ -53,7 +58,9 @@ impl Manager {
             .filter(|entry| {
                 (Some(&entry.run_key()) == self.selected_run.as_ref()
                     || self.selected_run.is_none() && overview.contains(&entry.path))
-                    && (entry.modded.is_none() || entry.customer_count.is_none())
+                    && !self
+                        .snapshot_formats
+                        .contains_key(&(entry.path.clone(), entry.modified_secs))
                     && !self.mod_status_pending.contains(&entry.path)
             })
             .map(|entry| (entry.path.clone(), entry.modified_secs))
@@ -87,6 +94,7 @@ impl Manager {
                         .iter_mut()
                         .find(|entry| entry.path == path && entry.modified_secs == modified)
                     {
+                        this.snapshot_formats.insert((path, modified), status.2);
                         entry.modded = status.0;
                         if status.1.is_some() {
                             entry.customer_count = status.1;
@@ -105,22 +113,29 @@ impl Manager {
         } else {
             self.library_beta
         };
-        let mut row = div().flex().gap_1().flex_none();
+        let mut row = self.ui.segment_track().w_full();
         for (label, branch) in [("All", None), ("Stable", Some(false)), ("Beta", Some(true))] {
             row = row.child(
                 self.ui
-                    .button(
+                    .segment(
                         SharedString::from(format!("branch-{placement}-{label}")),
                         label,
                         selected == branch,
                         !self.is_busy(),
                     )
+                    .flex_1()
                     .debug_selector(move || format!("branch-{placement}-{label}"))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         if placement {
                             v.planner.filter_placements(branch);
+                            v.filter_placement_search(cx);
                         } else {
                             v.library_beta = branch;
+                            if v.selected_run.as_ref().is_some_and(|id| {
+                                branch.is_some_and(|b| id.starts_with("beta:") != b)
+                            }) {
+                                v.leave_savegame(cx);
+                            }
                             v.scrolls[scrollbars::Area::Groups as usize].scroll_to_start();
                         }
                         cx.notify();
@@ -137,26 +152,52 @@ impl Manager {
             self.library_beta
                 .is_none_or(|b| g.id.starts_with("beta:") == b)
         });
-        let mut list = div()
-            .id("groups-scroll")
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_2();
+        let mut library = SidebarGroup::new("save-library", "Library");
         for group in &groups {
             let id = group.id.clone();
             let selected = self.selected_run.as_ref() == Some(&id);
-            list = list.child(
-                ui.entry_card(
-                    SharedString::from(format!("group-{id}")),
-                    &run_entry(group),
-                    selected,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.select_group(id.clone(), cx))),
+            let branch = if id.starts_with("beta:") {
+                "Beta"
+            } else {
+                "Stable"
+            };
+            let details = format!(
+                "{} · {} · {} · {} snapshots · {} · {}",
+                group.display_name(),
+                branch,
+                group.site,
+                group.count,
+                money(group.cash),
+                entry_metadata(group.modified_secs, group.customer_count)
             );
+            library = library.content(tip(
+                SharedString::from(format!("save-info-{id}")),
+                details,
+                SidebarItem::new(
+                    SharedString::from(format!("group-{id}")),
+                    group.display_name().to_owned(),
+                )
+                .icon(IconName::Folder01)
+                .description(format!(
+                    "{} · {}",
+                    group
+                        .day
+                        .map_or_else(|| "Day —".into(), |day| format!("Day {day}")),
+                    if branch == "Beta" {
+                        entry_metadata(group.modified_secs, group.customer_count)
+                            .replace(" · ", "\n")
+                    } else {
+                        entry_metadata(group.modified_secs, group.customer_count)
+                    }
+                ))
+                .badges((branch == "Beta").then(|| ui.badge("Beta", true)))
+                .selected(selected)
+                .disabled(self.is_busy())
+                .on_click(cx.listener(move |this, _, _, cx| this.select_group(id.clone(), cx))),
+            ));
         }
         if groups.is_empty() {
-            list = list.child(
+            library = library.content(
                 ui.meta(if self.library_query.is_empty() {
                     "No savegames found."
                 } else {
@@ -165,29 +206,68 @@ impl Manager {
                 .p_3(),
             );
         }
-        let refresh = ui
-            .refresh_button("refresh-library", !self.is_busy())
-            .on_click(cx.listener(|this, _, _, cx| this.refresh_savegames(cx)));
+        let searching = self.library_search_open || !self.library_query.is_empty();
+        let toggle = ui
+            .glyph_action(
+                "find-savegame",
+                if searching {
+                    IconName::Cancel01
+                } else {
+                    IconName::Search01
+                },
+                true,
+            )
+            .debug_selector(|| "save-search-toggle".into())
+            .on_click(cx.listener(move |v, _, window, cx| {
+                v.library_search_open = !searching;
+                if searching {
+                    v.library_search
+                        .update(cx, |input, cx| input.set_value("", cx));
+                    v.focus.focus(window);
+                } else {
+                    v.library_search.focus_handle(cx).focus(window);
+                }
+                cx.notify();
+            }));
         div()
             .id("groups-panel")
-            .w(px(layout::SIDEBAR_WIDTH))
+            .w(px(self.nav_width()))
             .h_full()
             .min_h_0()
             .child(
-                noryx_ui::sidebar::Sidebar::new(
+                Sidebar::new(
                     "savegames-sidebar",
                     &self.scrolls[scrollbars::Area::Groups as usize],
                 )
+                .width(self.nav_width())
                 .area(scrollbars::Area::Groups)
-                .header(ui.section_title("Savegames", groups.len(), Some(refresh)))
-                .toolbar(
-                    ui.island()
-                        .p_2()
-                        .flex_shrink_0()
-                        .child(self.library_search.clone())
-                        .child(self.branch_buttons(false, cx).mt_2()),
+                .header(
+                    ui.workspace_title(
+                        IconName::Database,
+                        "Savegames",
+                        format!("{} local saves", groups.len()),
+                    )
+                    .child(tip(
+                        "save-search-tip",
+                        if searching {
+                            "Clear and close search"
+                        } else {
+                            "Search savegames"
+                        },
+                        toggle,
+                    )),
                 )
-                .content(list),
+                .toolbar(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .flex_none()
+                        .child(self.branch_buttons(false, cx))
+                        .when(searching, |row| {
+                            row.child(div().mt_2().child(self.library_search.clone()))
+                        }),
+                )
+                .group(library),
             )
     }
 
@@ -218,71 +298,198 @@ impl Manager {
             .take(4096)
             .filter(|(_, entry)| self.selected_run.as_ref() == Some(&entry.run_key()))
             .collect();
-        let mut list = div()
-            .id("snapshots-scroll")
-            .flex_none()
+        let mut list = div().id("snapshots-scroll").flex().flex_col().gap(px(3.));
+        for (index, entry) in &entries {
+            let path = entry.path.clone();
+            let card = self.snapshot_card(entry);
+            if self.error {
+                list = list.child(
+                    ui.entry_card(
+                        SharedString::from(format!("snapshot-{index}")),
+                        &card,
+                        self.selected_save.as_ref() == Some(&entry.path),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(path.clone(), cx))),
+                );
+                continue;
+            }
+            let format = self
+                .snapshot_formats
+                .get(&(path.clone(), entry.modified_secs))
+                .cloned()
+                .unwrap_or_else(|| {
+                    if self.mod_status_pending.contains(&path) {
+                        "Checking…"
+                    } else {
+                        "—"
+                    }
+                    .into()
+                });
+            let day = entry
+                .day
+                .map_or_else(|| "Unknown day".to_owned(), |d| format!("Day {d}"));
+            let detail = format!(
+                "{day} · {}",
+                entry_metadata(entry.modified_secs, entry.customer_count)
+            );
+            let info = format!(
+                "{} · {} · {} · {} · {} · {}",
+                card.title, detail, entry.scenario, card.balance, card.badge, format
+            );
+            let target = path.clone();
+            let row = div()
+                .id(("snapshot", *index))
+                .debug_selector(|| "library-snapshot".into())
+                .flex()
+                .items_center()
+                .flex_none()
+                .w_full()
+                .h(px(54.))
+                .gap_4()
+                .px_3()
+                .rounded(px(4.))
+                .bg(ui.rgb(if ui.dark { 0x20242C } else { SURFACE }))
+                .when(!self.is_busy(), |row| {
+                    row.cursor_pointer().hover(|h| h.bg(ui.rgb(0x30313B)))
+                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            ui.label(card.title, TEXT, 14.)
+                                .font_weight(FontWeight(570.))
+                                .line_height(px(19.))
+                                .truncate()
+                                .debug_selector(|| "library-snapshot-name".into()),
+                        )
+                        .child(
+                            ui.label(detail, MUTED, 13.)
+                                .line_height(px(18.))
+                                .truncate()
+                                .debug_selector(|| "library-snapshot-info".into()),
+                        ),
+                )
+                .child(
+                    ui.label(format, MUTED, 12.)
+                        .flex_none()
+                        .debug_selector(|| "library-format".into()),
+                )
+                .child(
+                    ui.icon_button(
+                        ("open-snapshot", *index),
+                        IconName::ArrowRight01,
+                        "Open",
+                        false,
+                        !self.is_busy(),
+                    )
+                    .debug_selector(|| "library-open".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.select(target.clone(), cx);
+                    })),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.select(path.clone(), cx)));
+            list = list.child(tip(("snapshot-info", *index), info, row));
+        }
+        let latest = entries
+            .iter()
+            .map(|(_, e)| *e)
+            .max_by_key(|e| e.modified_secs);
+        let mut panel = div()
+            .id("snapshots-panel")
+            .h_full()
+            .min_h_0()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap_2();
-        for (index, entry) in &entries {
-            let selected = self.selected_save.as_ref() == Some(&entry.path);
-            let path = entry.path.clone();
-            let card = self.snapshot_card(entry);
-            list = list.child(
-                ui.entry_card(
-                    SharedString::from(format!("snapshot-{index}")),
-                    &card,
-                    selected,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.select(path.clone(), cx))),
-            );
+        if self.error {
+            return panel
+                .child(self.library_back_button(cx))
+                .child(self.scroller(
+                    scrollbars::Area::Snapshots,
+                    list.overflow_y_scroll().flex_1().min_h_0(),
+                    cx,
+                ));
         }
-        div()
-            .id("snapshots-panel")
-            .w(px(layout::SIDEBAR_WIDTH))
-            .h_full()
-            .min_h_0()
-            .child(
-                noryx_ui::sidebar::Sidebar::new(
-                    "snapshots-sidebar",
-                    &self.scrolls[scrollbars::Area::Snapshots as usize],
-                )
-                .area(scrollbars::Area::Snapshots)
-                .header(self.snapshot_group_summary())
-                .toolbar(self.library_back_button(cx))
-                .content(list),
-            )
-    }
-}
-
-impl Manager {
-    fn snapshot_group_summary(&self) -> Div {
-        let ui = self.ui;
-        let group = library::groups(&self.discovery.saves)
+        let title = library::groups(&self.discovery.saves)
             .into_iter()
-            .find(|group| Some(&group.id) == self.selected_run.as_ref());
-        ui.island()
+            .find(|g| Some(&g.id) == self.selected_run.as_ref())
+            .map_or_else(|| "Snapshots".to_owned(), |g| g.display_name().to_owned());
+        panel = panel.child(
+            ui.page_title(title, "Savegame library")
+                .debug_selector(|| "library-title".into())
+                .child(self.library_back_button(cx)),
+        );
+        let mut content = ui
+            .island()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
-            .p_3()
-            .flex_shrink_0()
-            .child(match group {
-                Some(group) => ui.run_summary(&group, false),
-                None => ui.meta("Savegame details unavailable."),
-            })
+            .px_5()
+            .py_4()
+            .debug_selector(|| "library-body".into());
+        if let Some(entry) = latest {
+            content = content.child(
+                ui.site_summary(
+                    &entry.site,
+                    self.viewport_width,
+                    [
+                        ("Map", entry.site.clone()),
+                        (
+                            "Progress",
+                            entry
+                                .day
+                                .map_or_else(|| "Unknown".into(), |d| format!("Day {d}")),
+                        ),
+                        ("Snapshots", entries.len().to_string()),
+                        (
+                            "Branch",
+                            if entry.run_key().starts_with("beta:") {
+                                "Beta"
+                            } else {
+                                "Stable"
+                            }
+                            .into(),
+                        ),
+                    ],
+                ),
+            );
+        }
+        panel.child(
+            content
+                .child(
+                    ui.label("Snapshots", TEXT, FONT_TITLE)
+                        .mt_5()
+                        .mb_3()
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(self.scroller(
+                    scrollbars::Area::Snapshots,
+                    list.overflow_y_scroll().flex_1().min_h_0(),
+                    cx,
+                )),
+        )
     }
 
     fn library_back_button(&self, cx: &Context<Self>) -> Control {
         let ui = self.ui;
-        ui.button(
+        ui.button_variant(
             "library-back-to-savegames",
-            "Back to savegames",
-            false,
+            "Clear selection",
+            noryx_ui::ButtonVariant::Ghost,
+            noryx_ui::ControlSize::Default,
             !self.is_busy(),
         )
-        .w_full()
-        .justify_start()
-        .child(noryx_ui::icons::Icon::new(noryx_ui::icons::IconName::ArrowLeft01).size(16.))
+        .flex_row_reverse()
+        .child(Icon::new(IconName::Cancel01).size(16.))
+        .flex_shrink_0()
         .on_click(cx.listener(|this, _, _, cx| this.leave_savegame(cx)))
     }
 }
@@ -299,12 +506,6 @@ pub(super) fn run_entry(group: &library::RunGroup) -> noryx_uptime_ui::EntryCard
         badge_accent: false,
     }
 }
-impl Ui {
-    fn run_summary(&self, group: &library::RunGroup, selected: bool) -> Div {
-        self.entry_summary(&run_entry(group), selected)
-    }
-}
-
 impl Manager {
     pub(super) fn leave_savegame(&mut self, cx: &mut Context<Self>) {
         if self.is_busy() {
@@ -361,7 +562,13 @@ fn entry_metadata(seconds: u64, customers: Option<u64>) -> String {
         })
         .unwrap_or_else(|| "Date unavailable".into());
     let customers = customers
-        .map(|count| format!("{count} customers"))
+        .map(|count| {
+            if count == 1 {
+                "1\u{a0}customer".into()
+            } else {
+                format!("{count}\u{a0}customers")
+            }
+        })
         .unwrap_or_else(|| "Customers: —".into());
     format!("{date} · {customers}")
 }

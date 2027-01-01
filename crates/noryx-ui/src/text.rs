@@ -13,7 +13,7 @@ pub struct TextRecord {
     pub font_family: String,
 }
 #[derive(Default)]
-pub struct TextAudit(RefCell<BTreeMap<String, TextRecord>>);
+pub struct TextAudit(RefCell<BTreeMap<(SharedString, u32), TextRecord>>);
 impl Global for TextAudit {}
 impl TextAudit {
     pub fn enable(cx: &mut App) {
@@ -148,11 +148,11 @@ impl Element for LabelText {
         let lines = shape(&self.0, &style, Some(bounds.size.width), window);
         if let Some(audit) = cx.try_global::<TextAudit>() {
             let mut records = audit.0.borrow_mut();
-            if self.0.len() <= 2048
-                && (records.len() < 512 || records.contains_key(self.0.as_ref()))
-            {
+            // The same word can be a heading, sidebar entry and footer caption.
+            let key = (self.0.clone(), (font_size / px(1.)).to_bits());
+            if self.0.len() <= 2048 && (records.len() < 512 || records.contains_key(&key)) {
                 records.insert(
-                    self.0.to_string(),
+                    key,
                     TextRecord {
                         text: self.0.to_string(),
                         wrapped: soft_wrapped(&lines),

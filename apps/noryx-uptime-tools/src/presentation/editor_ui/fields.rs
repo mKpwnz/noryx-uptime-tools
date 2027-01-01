@@ -139,7 +139,13 @@ impl Manager {
     pub(super) fn editor_field(&self, field: Field, cx: &Context<Self>) -> Div {
         let ui = self.ui;
         let state = &self.editor.fields[field.index()];
-        let mut row = div().flex().items_center().gap_2().mt_2();
+        let mut row = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .max_w(px(560.))
+            .items_center()
+            .gap_1();
         row = row.child(
             if state.editing
                 && let Some(number) = &state.number
@@ -156,9 +162,18 @@ impl Manager {
                     .child(state.input.clone())
                     .into_any_element()
             } else {
-                ui.label(state.accepted.clone(), TEXT, FONT_BODY)
+                div()
                     .flex_1()
                     .min_w_0()
+                    .h(px(32.))
+                    .flex()
+                    .items_center()
+                    .px_3()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(ui.rgb(BORDER).opacity(0.65))
+                    .bg(ui.rgb(if ui.dark { 0x12151a } else { SIDEBAR }))
+                    .child(ui.label(state.accepted.clone(), MUTED, 14.).truncate())
                     .into_any_element()
             },
         );
@@ -183,36 +198,54 @@ impl Manager {
                 FieldAction::Restore => "restore",
             };
             let id = SharedString::from(format!("field-{tag}-{}", field.id()));
-            row = row.child(
-                ui.button(
-                    id.clone(),
-                    label,
-                    primary,
-                    !self.is_busy()
-                        && (field != Field::Cash || self.editor.original_cash.is_some()),
-                )
+            use noryx_ui::icons::IconName;
+            let glyph = match action {
+                FieldAction::Edit => IconName::Edit02,
+                FieldAction::Reset => IconName::Cancel01,
+                FieldAction::Save => IconName::Tick02,
+                FieldAction::Restore => IconName::Undo02,
+            };
+            let enabled =
+                !self.is_busy() && (field != Field::Cash || self.editor.original_cash.is_some());
+            let tip = SharedString::from(format!("tip-{id}"));
+            let control = ui
+                .glyph_action(id.clone(), glyph, enabled)
+                .text_color(ui.rgb(if primary { ACCENT_TEXT } else { MUTED }))
                 .debug_selector(move || id.to_string())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.field_action(field, action, window, cx)
-                })),
-            );
+                }));
+            row = row.child(noryx_ui::tooltip::text(
+                tip,
+                format!("{label} · {}", field.label()),
+                control,
+            ));
         }
-        ui.island()
-            .p_4()
-            .mb_2()
+        div()
+            .rounded_md()
+            .bg(ui.rgb(BG).blend(ui.rgb(SURFACE).opacity(0.55)))
+            .px_3()
+            .py(px(11.))
+            .mb(px(3.))
             .child(
-                ui.label(field.label(), TEXT, FONT_BODY)
-                    .font_weight(FontWeight::MEDIUM),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        ui.label(field.label(), TEXT, 14.)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .flex_1()
+                            .min_w(px(120.)),
+                    )
+                    .child(row),
             )
-            .child(row)
-            .child(
-                ui.meta(if field == Field::Cash {
-                    "-1,000,000,000 to +1,000,000,000 USD · native precision preserved"
-                } else {
-                    "Title of the new snapshot; the original is preserved."
-                })
-                .mt_2(),
-            )
+            .when(state.editing && field == Field::Cash, |body| {
+                body.child(
+                    ui.meta("-1,000,000,000 to +1,000,000,000 USD · native precision preserved")
+                        .mt_1(),
+                )
+            })
             .when(state.changed(), |body| {
                 body.child(ui.meta(format!("Original: {}", state.original)).mt_1())
             })
@@ -258,7 +291,7 @@ impl Manager {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod regression;
 
 impl Manager {
@@ -274,12 +307,14 @@ impl Manager {
             || self.editor.beta.changed()
     }
 
+    pub(in crate::presentation) fn has_pending_fields(&self) -> bool {
+        self.editor.fields.iter().any(|field| field.editing) || self.editor.beta.pending()
+    }
     pub(in crate::presentation) fn editor_ready(&self) -> bool {
         self.dependency_conflict().is_none()
             && self.loaded.is_some()
             && self.selected_save.is_some()
-            && self.editor.fields.iter().all(|field| !field.editing)
-            && !self.editor.beta.pending()
+            && !self.has_pending_fields()
             && self.has_editor_changes()
     }
     pub(in crate::presentation) fn editor_draft(&self) -> Result<(String, Option<i64>)> {

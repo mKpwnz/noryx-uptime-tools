@@ -1,8 +1,19 @@
 use std::{env, fs, path::PathBuf};
 
-pub fn build_desktop(product: &str, filename: &str, assets: &std::path::Path, accent: &str) -> Result<(), Box<dyn std::error::Error>> {
-    println!("cargo:rerun-if-changed={}", assets.join("noryx-icon.svg").display());
-    println!("cargo:rerun-if-changed={}", assets.join("fonts/OFL.txt").display());
+pub fn build_desktop(
+    product: &str,
+    filename: &str,
+    assets: &std::path::Path,
+    accent: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    println!(
+        "cargo:rerun-if-changed={}",
+        assets.join("noryx-icon.svg").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        assets.join("fonts/OFL.txt").display()
+    );
     println!("cargo:rerun-if-changed=build.rs");
     let output = PathBuf::from(env::var("OUT_DIR")?);
     println!("cargo:rerun-if-env-changed=NORYX_NOTICES_FILE");
@@ -25,21 +36,32 @@ pub fn build_desktop(product: &str, filename: &str, assets: &std::path::Path, ac
             fs::read_to_string(assets.parent().ok_or("Asset parent")?.join("LICENSE"))?
         )
     };
-    println!("cargo:rerun-if-changed={}", assets.join("MAP_ICONS_LICENSE.txt").display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        assets.join("MAP_ICONS_LICENSE.txt").display()
+    );
     let notices = format!(
         "{notices}\nMap icons: Hugeicons core free icons, via Uptime Wiki.\n{}",
         fs::read_to_string(assets.join("MAP_ICONS_LICENSE.txt"))?
     );
-    let notices = format!("{notices}\nExo 2: SIL Open Font License 1.1\n{}", fs::read_to_string(assets.join("fonts/OFL.txt"))?);
+    let notices = format!(
+        "{notices}\nExo 2: SIL Open Font License 1.1\n{}",
+        fs::read_to_string(assets.join("fonts/OFL.txt"))?
+    );
     fs::write(output.join("licenses.txt"), notices)?;
 
-    let svg = fs::read_to_string(assets.join("noryx-icon.svg"))?.replace("#0792f1", accent).replace("#0792F1", accent);
+    let svg = fs::read_to_string(assets.join("noryx-icon.svg"))?
+        .replace("#0792f1", accent)
+        .replace("#0792F1", accent);
     let svg = svg.as_bytes();
     let tree = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default())?;
     let sizes = [16u32, 24, 32, 48, 64, 128, 256];
     let mut frames = Vec::with_capacity(sizes.len());
     let macos = env::var("CARGO_CFG_TARGET_OS")? == "macos";
-    for size in sizes.into_iter().chain([512, 1024].into_iter().take(if macos { 2 } else { 0 })) {
+    for size in sizes
+        .into_iter()
+        .chain([512, 1024].into_iter().take(if macos { 2 } else { 0 }))
+    {
         let mut pixels = resvg::tiny_skia::Pixmap::new(size, size).ok_or("Invalid icon size")?;
         let scale = size as f32 / tree.size().width().max(tree.size().height());
         let x = (size as f32 - tree.size().width() * scale) / 2.;
@@ -69,7 +91,17 @@ pub fn build_desktop(product: &str, filename: &str, assets: &std::path::Path, ac
     fs::write(&icon_path, icon)?;
     if env::var("CARGO_CFG_TARGET_OS")? == "windows" {
         let version = env::var("CARGO_PKG_VERSION")?;
-        let numeric = version.replace('.', ",") + ",0";
+        let revision = env::var("CARGO_PKG_VERSION_PRE")?
+            .strip_prefix("dev")
+            .and_then(|v| v.parse::<u16>().ok())
+            .unwrap_or_default();
+        let numeric = format!(
+            "{},{},{},{}",
+            env::var("CARGO_PKG_VERSION_MAJOR")?,
+            env::var("CARGO_PKG_VERSION_MINOR")?,
+            env::var("CARGO_PKG_VERSION_PATCH")?,
+            revision
+        );
         let resource = format!(
             r#"1 ICON "{}"
 1 VERSIONINFO

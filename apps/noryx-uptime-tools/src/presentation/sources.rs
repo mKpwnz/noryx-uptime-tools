@@ -1,43 +1,58 @@
 //! Refresh a single source without replacing unrelated tools or drafts.
 use super::*;
+use noryx_ui::icons::IconName;
 
 impl Manager {
+    pub(super) fn context_action(
+        &self,
+        id: impl Into<ElementId>,
+        icon: IconName,
+        label: &'static str,
+        shortcut: &'static str,
+    ) -> noryx_ui::Control {
+        let ui = self.ui;
+        let color = if matches!(icon, IconName::Trash) {
+            rgb(0xf37985).into()
+        } else {
+            ui.rgb(TEXT)
+        };
+        let base = ui.rgb(HOVER).opacity(0.);
+        let row = div()
+            .id(id)
+            .w_full()
+            .h(px(30.))
+            .flex()
+            .items_center()
+            .px_2()
+            .gap_2()
+            .rounded_sm()
+            .cursor_pointer()
+            .bg(base)
+            .child(svg().path(icon.path()).size(px(16.)).text_color(color))
+            .child(
+                ui.navigation_label(label, TEXT, FONT_BODY)
+                    .text_color(color)
+                    .flex_1(),
+            )
+            .child(ui.meta(shortcut));
+        noryx_ui::Control::new(row, base, ui.rgb(HOVER), false)
+            .hover_duration(noryx_ui::motion::OPTION_HOVER_DURATION)
+    }
+
     pub(super) fn source_updates(
         &self,
-        window: &Window,
+        _window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let ui = self.ui;
-        let width = window.viewport_size().width;
-        let compact = width < px(1060.)
-            || (!layout::compact_navigation(window, self.updater.available.is_some())
-                && width
-                    < px(if self.updater.available.is_some() {
-                        1700.
-                    } else {
-                        1560.
-                    }));
-        let toggle = if compact {
-            ui.navigation_icon("source-update", "refresh.svg", self.sources_open)
-        } else {
-            ui.navigation_item(
-                "source-update",
-                "Source update",
-                "refresh.svg",
-                self.sources_open,
-            )
-        };
+        let toggle = ui.navigation_icon(
+            "source-update",
+            "noryx-icons/refresh.svg",
+            self.sources_open,
+        );
         let open = !self.sources_open;
         let trigger = toggle
             .debug_selector(|| "source-update".into())
-            .when(!compact, |row| {
-                row.child(
-                    svg()
-                        .path(noryx_ui::icons::IconName::ChevronDown.path())
-                        .size(px(14.))
-                        .text_color(ui.rgb(MUTED)),
-                )
-            })
             .opacity(if self.is_busy() { 0.45 } else { 1. })
             .on_click(cx.listener(move |v, _, _, cx| {
                 if !v.is_busy() && !v.header.dragged {
@@ -49,7 +64,11 @@ impl Manager {
             .id("source-menu")
             .relative()
             .flex_none()
-            .child(trigger)
+            .child(noryx_ui::tooltip::text(
+                "refresh-menu-tip",
+                "Source update",
+                trigger,
+            ))
             .when(self.sources_open && !self.is_busy(), |row| {
                 let mut menu = ui
                     .island()
@@ -58,10 +77,11 @@ impl Manager {
                     .absolute()
                     .right_0()
                     .top(px(40.))
-                    .w(px(224.))
+                    .w(px(228.))
+                    .rounded(px(6.))
+                    .bg(ui.rgb(if ui.0.dark { 0x242933 } else { BG }))
                     .flex()
                     .flex_col()
-                    .bg(ui.rgb(SURFACE))
                     .p_1()
                     .gap(px(2.))
                     .shadow_lg()
@@ -73,14 +93,18 @@ impl Manager {
                             cx.notify();
                         }
                     }));
-                for (id, name) in [
-                    ("refresh-saves", "Savegames"),
-                    ("refresh-packs", "Mods"),
-                    ("refresh-options", "Sandbox options"),
+                for (id, name, icon) in [
+                    ("refresh-saves", "Savegames", IconName::Database),
+                    ("refresh-packs", "Mods", IconName::Package),
+                    (
+                        "refresh-options",
+                        "Sandbox options",
+                        IconName::SlidersHorizontal,
+                    ),
                 ] {
                     menu = menu.child(
-                        ui.select_option(id, name, false, false)
-                            .h(px(30.))
+                        self.context_action(id, icon, name, "")
+                            .h(px(32.))
                             .debug_selector(move || id.into())
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 v.sources_open = false;

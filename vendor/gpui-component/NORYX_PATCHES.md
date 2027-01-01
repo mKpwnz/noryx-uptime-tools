@@ -37,6 +37,8 @@ opening fade; no additional deferred layer is created. Select option rows use th
 host-provided 70 ms neutral hover renderer and an explicit 2 px outside gap.
 Popup-menu item spacing is also explicitly 2 px. Without a host hover provider,
 the standalone base retains its normal hover behavior.
+Enabled Select triggers and option rows use the pointer cursor across their
+entire surface. Disabled controls retain the default cursor.
 
 Menu item hover/keyboard highlighting uses the same host motion provider. The menu's
 routing hover callback remains on a geometrically matching event wrapper because
@@ -69,3 +71,7 @@ refreshing the complete column catalogue during prepaint.
 
 Tabs follow the shared control height and font through XL. The segmented
 track fits its contents with 6 px insets and retains the original active tab style.
+
+## Islands controls for Tools
+
+The opt-in Select appearance uses a 6 px menu radius and 32 px options. Single selection uses a filled row and preserves the committed state during keyboard navigation. Striped data tables use a single rounded row surface, subtle internal column separators and no horizontal rules. Input handling, table delegates and scrolling stay with GPUI Component.

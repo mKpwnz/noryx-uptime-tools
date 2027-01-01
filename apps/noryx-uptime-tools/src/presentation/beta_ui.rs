@@ -13,11 +13,13 @@ pub(super) struct FieldState {
     error: Option<String>,
 }
 pub(super) struct State {
+    pub(super) preview: inventory_ui::DevicePreview,
+    pub(super) part_index: inventory_ui::PartsIndex,
     pub analysis: Analysis,
     pub fields: Vec<FieldState>,
     pub query: Entity<input::TextInput>,
     check_page: BTreeMap<String, usize>,
-    expanded: BTreeSet<String>,
+    pub(super) expanded: BTreeSet<String>,
     pub(super) history: Vec<super::inventory_ui::Location>,
     pub(super) detail_tab: usize,
     pub(super) workload_sources: [Option<usize>; 2],
@@ -30,11 +32,12 @@ pub(super) struct State {
 }
 impl State {
     pub fn new(window: &mut Window, cx: &mut Context<Manager>) -> Self {
-        let query =
-            cx.new(|cx| input::TextInput::new(cx, "").with_placeholder("Search visible columns…"));
+        let query = cx.new(|cx| input::TextInput::new(cx, "").with_placeholder("Find a record…"));
         cx.observe(&query, |_, _, cx| cx.notify()).detach();
         Self {
             analysis: Analysis::default(),
+            preview: Default::default(),
+            part_index: Default::default(),
             fields: Vec::new(),
             query,
             check_page: BTreeMap::new(),
@@ -66,6 +69,7 @@ impl State {
             })
             .collect();
         self.analysis = analysis;
+        self.preview.clear(cx);
         self.populate_tables(cx);
         self.check_page.clear();
         self.expanded.clear();
@@ -228,42 +232,31 @@ impl Manager {
         cx.notify();
     }
     pub(super) fn beta_field(&self, index: usize, cx: &Context<Self>) -> Div {
-        self.ui
-            .island()
-            .p_4()
-            .mb_2()
-            .child(self.beta_field_content(index, cx))
+        let ui = self.ui;
+        div()
+            .px_3()
+            .py_2()
+            .min_h(px(54.))
+            .mb(px(3.))
+            .rounded(px(4.))
+            .bg(ui.rgb(if ui.dark { 0x20242c } else { SURFACE }))
+            .flex()
+            .items_center()
+            .child(self.beta_field_content(index, cx).flex_1())
     }
     pub(super) fn beta_field_content(&self, index: usize, cx: &Context<Self>) -> Div {
         let ui = self.ui;
         let field = &self.editor.beta.fields[index];
-        let mut row = div().flex().items_center().gap_2().mt_2();
-        let contents = if matches!(
-            field.definition.kind,
-            FieldKind::Bool | FieldKind::Unlock(_)
-        ) {
-            div()
-                .flex_1()
-                .h(px(noryx_ui::CONTROL_HEIGHT))
-                .flex()
-                .items_center()
-                .child(
-                    ui.switch(
-                        SharedString::from(format!("beta-toggle-{index}")),
-                        if field.editing {
-                            field.draft == "true"
-                        } else {
-                            field.accepted.as_bool().unwrap_or(false)
-                        },
-                        field.editing && !self.is_busy(),
-                    )
-                    .debug_selector(move || format!("beta-switch-{index}"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.beta_action(index, Action::Toggle, window, cx)
-                    })),
-                )
-                .into_any_element()
-        } else if field.editing {
+        let service = field.definition.area == Area::Services
+            || (field.definition.area == Area::Customers && self.editor.beta.detail.is_none());
+        let mut row = div()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap_1()
+            .when(service, |v| v.w(relative(0.39)).min_w(px(246.)))
+            .when(!service, |v| v.flex_1());
+        let contents = if field.editing {
             match &field.definition.kind {
                 FieldKind::Integer(_, _) | FieldKind::Decimal(_, _) => div()
                     .flex_1()
@@ -275,7 +268,7 @@ impl Manager {
                             .map(|input| numeric::view(input, !self.is_busy())),
                     )
                     .into_any_element(),
-                FieldKind::Choice(_) => div()
+                FieldKind::Choice(_) | FieldKind::Bool | FieldKind::Unlock(_) => div()
                     .flex_1()
                     .child(self.select_button(select::Target::Beta(index), cx))
                     .into_any_element(),
@@ -286,14 +279,35 @@ impl Manager {
                     .into_any_element(),
             }
         } else {
-            ui.label(
-                crate::save::analysis::text(&field.accepted),
-                TEXT,
-                FONT_BODY,
-            )
-            .flex_1()
-            .min_w_0()
-            .into_any_element()
+            let boolean = field.accepted.as_bool();
+            let caption = match (&field.definition.kind, boolean) {
+                (FieldKind::Bool, Some(on)) => if on { "Enabled" } else { "Disabled" }.to_owned(),
+                (FieldKind::Unlock(_), Some(on)) => if on { "Yes" } else { "No" }.to_owned(),
+                _ => crate::save::analysis::text(&field.accepted),
+            };
+            div()
+                .h(px(32.))
+                .flex_1()
+                .min_w_0()
+                .px_2()
+                .flex()
+                .items_center()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(ui.rgb(BORDER).opacity(0.65))
+                .bg(ui.rgb(if ui.dark { 0x12151a } else { SIDEBAR }))
+                .debug_selector(move || format!("beta-value-{index}"))
+                .child(ui.label(caption, MUTED, 14.).truncate().flex_1().min_w_0())
+                .when(
+                    boolean.is_some() || matches!(field.definition.kind, FieldKind::Choice(_)),
+                    |v| {
+                        v.child(
+                            noryx_ui::icons::Icon::new(noryx_ui::icons::IconName::ChevronDown)
+                                .size(14.),
+                        )
+                    },
+                )
+                .into_any_element()
         };
         row = row.child(contents);
         let actions = if field.editing {
@@ -310,25 +324,75 @@ impl Manager {
             vec![(Action::Edit, "Edit", false)]
         };
         for (action, label, primary) in actions {
-            row = row.child(
-                ui.button(
+            use noryx_ui::icons::IconName;
+            let icon = match action {
+                Action::Edit => IconName::Edit02,
+                Action::Restore => IconName::Undo02,
+                Action::Reset => IconName::Cancel01,
+                Action::Save => IconName::Tick02,
+                Action::Toggle => unreachable!(),
+            };
+            let control = ui
+                .glyph_action(
                     SharedString::from(format!("beta-{label}-{index}")),
-                    label,
-                    primary,
+                    icon,
                     !self.is_busy(),
                 )
+                .text_color(ui.rgb(if primary { ACCENT_TEXT } else { MUTED }))
                 .debug_selector(move || format!("beta-action-{label}-{index}"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.beta_action(index, action, window, cx)
-                })),
-            );
+                }));
+            row = row.child(noryx_ui::tooltip::text(
+                SharedString::from(format!("beta-tip-{label}-{index}")),
+                label,
+                control,
+            ));
         }
+        let label = if field.definition.id.starts_with("unlock:") {
+            "Service unlocked".to_owned()
+        } else if field.definition.id.starts_with("replicas:") {
+            "Control-plane replicas".to_owned()
+        } else if service {
+            field
+                .definition
+                .label
+                .trim_start_matches("CDN ")
+                .replace("compression", "Compression")
+                .replace("Default cache TTL", "Default TTL")
+        } else {
+            match field.definition.label.as_str() {
+                "Name" => "Local name",
+                "Automatic Layer 3 configuration" => "Auto L3 (global)",
+                "Built-in firewall" => "Firewall",
+                other => other,
+            }
+            .to_owned()
+        };
         div()
+            .w_full()
+            .flex()
+            .flex_col()
             .child(
-                ui.label(field.definition.label.clone(), TEXT, FONT_BODY)
-                    .font_weight(FontWeight::MEDIUM),
+                div()
+                    .flex()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        ui.label(label, TEXT, if service { 14. } else { 13. })
+                            .when(service, |v| {
+                                v.flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .when(!service, |v| {
+                                v.w(px((self.hardware_width() * 0.32).min(136.)))
+                                    .flex_none()
+                                    .whitespace_normal()
+                                    .text_color(ui.rgb(MUTED))
+                            }),
+                    )
+                    .child(row),
             )
-            .child(row)
             .when(field.definition.original != field.accepted, |row| {
                 row.child(
                     ui.meta(format!(
@@ -349,42 +413,26 @@ impl Manager {
             editor_ui::Section::Service(service) => Some(service),
             _ => None,
         };
-        let (title, description) = match area {
-            Area::Overview => (
-                "Snapshot overview",
-                "Inventory and findings from the selected snapshot; not live monitoring.",
-            ),
-            Area::Services => (
-                "Services",
-                "Edit service settings, unlocks and replica targets. Targets do not create capacity.",
-            ),
-            Area::Hardware => (
-                "Hardware & components",
-                "Inspect saved devices and parts. Condition, wear and saved status are separate values.",
-            ),
-            Area::Network => ("Network", "Saved links, devices and network configuration."),
-            Area::Customers => (
-                "Customers",
-                "Open a customer to inspect workloads, placement, service targets and contracts.",
-            ),
-            Area::Workloads => (
-                "Workloads",
-                "Saved instances and customer requests. Resource columns show the recorded specification, not live usage.",
-            ),
-            Area::Diagnostics => (
-                "Snapshot diagnostics",
-                "Evidence from the saved data. Unknown or absent data is never assumed healthy.",
-            ),
+        let (title, context) = match area {
+            Area::Overview => ("Snapshot overview", "Snapshot"),
+            Area::Services => ("Services", "Services"),
+            Area::Hardware => ("Hardware & parts", "Infrastructure"),
+            Area::Network => ("Network", "Infrastructure"),
+            Area::Customers => ("Customers", "Business"),
+            Area::Workloads => ("Workloads", "Business"),
+            Area::Diagnostics => ("Snapshot diagnostics", "Diagnostics"),
         };
+        let description = format!("{context} · {}", self.editor.original_title);
         let title = service.map_or(title, |service| service.label());
         if super::inventory_ui::table_index(area).is_some() {
             return div()
                 .flex_1()
                 .min_h_0()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(ui.island().p_4().child(ui.heading(title, description)))
+                .child(ui.page_title(title, description))
                 .child(self.inventory_table(area, cx));
         }
 
@@ -397,14 +445,17 @@ impl Manager {
                 .filter(|key| key.starts_with("extra:"))
                 .count();
             let show_extra = state.expanded.contains("compatibility-extras");
-            if extras > 0 && area == Area::Diagnostics {
+            if area == Area::Diagnostics && !state.analysis.unavailable.is_empty() {
+                let count = state.analysis.unavailable.len();
                 let label = format!(
-                    "{} additional snapshot sections ({extras})",
+                    "{} unsupported fields · {count}",
                     if show_extra { "Hide" } else { "Show" }
                 );
                 body = body.child(
-                    ui.island().p_3().mb_2().child(
+                    ui.island().p_4().mb_2()
+                    .child(ui.meta(format!("{count} fields cannot be edited and are preserved. {extras} are additional snapshot sections.")).mb_2()).child(
                         ui.button("toggle-extra-sections", label, false, true)
+                            .debug_selector(|| "unsupported-fields".into())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let set = &mut this.editor.beta.expanded;
                                 if !set.remove("compatibility-extras") {
@@ -416,7 +467,7 @@ impl Manager {
                 );
             }
             for (id, reason) in &state.analysis.unavailable {
-                if id.starts_with("extra:") && !show_extra {
+                if (id.starts_with("extra:") || area == Area::Diagnostics) && !show_extra {
                     continue;
                 }
                 if service.is_some_and(|s| !s.contains_field(id)) {
@@ -603,7 +654,11 @@ impl Manager {
                 );
             }
         } else if let Some(service) = service {
-            body = body.child(self.placement(service, cx));
+            body = body.child(
+                ui.label(format!("{title} settings"), TEXT, 15.)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .mb_3(),
+            );
             let record = state
                 .analysis
                 .records
@@ -620,15 +675,62 @@ impl Manager {
                     .find(|(key, _)| key == "Enabled in snapshot")
                     .map(|(_, value)| value.as_str());
                 body = body.child(
-                    ui.row(
-                        "Service access",
-                        match enabled {
-                            Some("Yes") => "Enabled by this snapshot's scenario or settings.",
-                            _ => "No supported unlock field is available in this snapshot.",
-                        },
-                        ui.switch("scenario-service-access", enabled == Some("Yes"), false),
-                    )
-                    .rounded(px(8.)),
+                    div()
+                        .flex()
+                        .h(px(54.))
+                        .items_center()
+                        .px_3()
+                        .mb(px(3.))
+                        .rounded(px(4.))
+                        .bg(ui.rgb(if ui.dark { 0x20242c } else { SURFACE }))
+                        .child(
+                            ui.label("Service unlocked", TEXT, 14.)
+                                .flex_1()
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .w(relative(0.39))
+                                .min_w(px(246.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_1()
+                                        .items_center()
+                                        .flex_1()
+                                        .px_2()
+                                        .h(px(32.))
+                                        .rounded(px(4.))
+                                        .border_1()
+                                        .border_color(ui.rgb(BORDER))
+                                        .bg(ui.rgb(if ui.dark { 0x12151a } else { SIDEBAR }))
+                                        .child(
+                                            ui.label(
+                                                enabled.unwrap_or("Unavailable").to_owned(),
+                                                MUTED,
+                                                14.,
+                                            )
+                                            .flex_1(),
+                                        )
+                                        .child(
+                                            noryx_ui::icons::Icon::new(
+                                                noryx_ui::icons::IconName::ChevronDown,
+                                            )
+                                            .size(14.),
+                                        ),
+                                )
+                                .child(
+                                    div().w(px(28.)).child(
+                                        noryx_ui::icons::Icon::new(
+                                            noryx_ui::icons::IconName::Shield01,
+                                        )
+                                        .size(16.),
+                                    ),
+                                ),
+                        ),
                 );
             }
             // Access/unlock and replica targets are ordinary independently locked settings.
@@ -653,6 +755,12 @@ impl Manager {
                 let _ = field;
                 body = body.child(self.beta_field(index, cx));
             }
+            body=body.child(div().mt_6().mb_5().flex().p_3().gap_2().rounded(px(8.)).bg(ui.rgb(ACCENT_TEXT).opacity(0.06))
+.child(noryx_ui::icons::Icon::new(noryx_ui::icons::IconName::InformationCircle).size(18.))
+.child(div().flex_1().child(ui.label("Snapshot settings",TEXT,14.).font_weight(FontWeight::SEMIBOLD))
+.child(ui.meta("Replica targets do not guarantee placement. Existing unlocks are protected."))))
+.child(self.placement(service,cx))
+.child(ui.icon_button("service-workloads",noryx_ui::icons::IconName::ListChecks,"View workloads",false,true).w(px(150.)).mt_5().on_click(cx.listener(|v,_,window,cx|v.editor_navigate(editor_ui::Section::Beta(Area::Workloads),window,cx))));
         }
         div()
             .flex_1()
@@ -662,24 +770,20 @@ impl Manager {
             .flex()
             .flex_col()
             .gap_2()
+            .child(ui.page_title(title, description))
             .child(
                 ui.island()
-                    .p_4()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(ui.label(title, TEXT, 22.).font_weight(FontWeight::SEMIBOLD))
-                            .child(ui.badge("BETA", false)),
-                    )
-                    .child(ui.meta(description).mt_2()),
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .px_5()
+                    .py_4()
+                    .child(self.scroller(
+                        scrollbars::Area::Settings,
+                        div().id("beta-page-body").overflow_y_scroll().child(body),
+                        cx,
+                    )),
             )
-            .child(self.scroller(
-                scrollbars::Area::Settings,
-                div().id("beta-page-body").overflow_y_scroll().child(body),
-                cx,
-            ))
     }
 }
 

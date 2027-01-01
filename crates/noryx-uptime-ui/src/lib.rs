@@ -21,6 +21,46 @@ impl Renderer {
     ) -> Div {
         let ui = self.0;
         let (_, foreground) = tone.colors();
+        if ui.islands {
+            let state = match tone {
+                Tone::Success => "Pending addition · ",
+                Tone::Removal => "Pending removal · ",
+                _ => "",
+            };
+            let background = match tone {
+                Tone::Success => 0x042113,
+                Tone::Removal => 0x290404,
+                _ => BG,
+            };
+            return div()
+                .w_full()
+                .min_w_0()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_3()
+                .py_2()
+                .px_2()
+                .rounded(px(4.))
+                .bg(ui.rgb(background))
+                .hover(move |style| style.bg(ui.rgb(0x30313B)))
+                .child(avatar)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            ui.label(title, TEXT, 14.)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .whitespace_normal(),
+                        )
+                        .child(
+                            ui.label(format!("{state}v{version} · {note}"), foreground, 13.)
+                                .whitespace_normal(),
+                        ),
+                )
+                .child(action.flex_none());
+        }
         div()
             .w_full()
             .min_w_0()
@@ -37,19 +77,21 @@ impl Renderer {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(div().size(px(44.)).flex_shrink_0().child(avatar))
+                    .child(div().size(px(40.)).flex_shrink_0().child(avatar))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .child(
-                                ui.label(title, TEXT, FONT_TITLE)
+                                ui.label(title, TEXT, FONT_BODY)
+                                    .line_height(px(20.))
                                     .w_full()
                                     .whitespace_normal()
                                     .font_weight(FontWeight::SEMIBOLD),
                             )
                             .child(
-                                ui.label(format!("Version {version}"), MUTED, FONT_META)
+                                ui.label(format!("v{version}"), MUTED, 13.)
+                                    .line_height(px(16.))
                                     .mt_1(),
                             ),
                     )
@@ -123,13 +165,19 @@ pub struct EntryCard {
     pub badge_accent: bool,
 }
 impl Renderer {
-    fn entry_badge(&self, entry: &EntryCard) -> noryx_ui::Badge {
-        self.badge(entry.badge.clone(), entry.badge_accent)
-            .py_0()
-            .h(px(22.))
-            .line_height(px(22.))
-            .flex_shrink_0()
-            .debug_selector(|| "noryx-entry-badge".into())
+    fn entry_badge(&self, entry: &EntryCard) -> Div {
+        self.label(
+            entry.badge.clone(),
+            if entry.badge_accent {
+                ACCENT_TEXT
+            } else {
+                MUTED
+            },
+            12.,
+        )
+        .line_height(px(22.))
+        .flex_shrink_0()
+        .debug_selector(|| "noryx-entry-badge".into())
     }
     fn entry_facts(&self, entry: &EntryCard) -> Div {
         div()
@@ -186,8 +234,7 @@ impl Renderer {
                 .debug_selector(|| "noryx-entry-title".into()),
             )
             .children(entry.corner_badge.as_ref().map(|text| {
-                self.badge(text.clone(), false)
-                    .py_0()
+                self.label(text.clone(), MUTED, 12.)
                     .h(px(22.))
                     .line_height(px(22.))
                     .flex_shrink_0()

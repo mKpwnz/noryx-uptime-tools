@@ -35,6 +35,7 @@ actions!(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
+    Home,
     ModManager,
     Sandbox,
     Scenarios,
@@ -50,7 +51,8 @@ impl Page {
         cfg!(feature = "diagnostics")
             || matches!(
                 self,
-                Self::ModManager
+                Self::Home
+                    | Self::ModManager
                     | Self::Sandbox
                     | Self::Scenarios
                     | Self::Explorer
@@ -62,6 +64,8 @@ impl Page {
 }
 
 struct Manager {
+    initial_discovery: bool,
+    home: home::Home,
     discovery: Discovery,
     sources_open: bool,
     mod_index: std::sync::Arc<mod_index::CatalogIndex>,
@@ -80,6 +84,7 @@ struct Manager {
     dependency_blocks: BTreeMap<String, String>,
     selected_run: Option<String>,
     plan: Option<plan::Plan>,
+    review_open: bool,
     operation: Option<loading::Operation>,
     activity_id: u64,
     folder_picker: Option<folder_picker::Picker>,
@@ -109,7 +114,11 @@ struct Manager {
     planner: planner::Planner,
     explorer: explorer::Explorer,
     library_search: Entity<input::TextInput>,
+    mod_search: Entity<input::TextInput>,
+    mod_query: String,
     library_query: String,
+    library_search_open: bool,
+    snapshot_formats: BTreeMap<(PathBuf, u64), String>,
     library_beta: Option<bool>,
     mod_status_pending: BTreeSet<PathBuf>,
     mod_status_generation: u64,
@@ -122,6 +131,7 @@ struct Manager {
     editor: editor_ui::Editor,
     notifications: Option<Entity<noryx_ui::catalog::notifications::NotificationList>>,
     catalog_theme: Option<Ui>,
+    viewport_width: f32,
 }
 
 fn money(value: Option<f64>) -> String {
@@ -190,6 +200,7 @@ impl Manager {
     fn is_busy(&self) -> bool {
         self.operation.is_some()
             || self.folder_picker.is_some()
+            || self.library_pending()
             || self.planner.placing()
             || self.planner.confirming()
     }
@@ -202,6 +213,9 @@ impl Manager {
             manager.diagnostics_timer(cx);
         }
         manager.schedule_updates(cx);
+        manager.page = Page::Home;
+        manager.connect_library(cx);
+        manager.initial_discovery = true;
         manager.refresh(cx);
         manager
     }
@@ -221,6 +235,16 @@ impl Manager {
             noryx_ui::catalog::init(cx);
         }
         noryx_ui::catalog::apply_theme(ui.0, window, cx);
+        let mod_search = cx.new(|cx| input::TextInput::new(cx, "").with_placeholder("Filter mods"));
+        cx.observe(&mod_search, |this, search, cx| {
+            let query = search.read(cx).value().trim().to_lowercase();
+            if this.mod_query != query {
+                this.mod_query = query;
+                this.scroll_to_start(scrollbars::Area::Installed);
+                cx.notify();
+            }
+        })
+        .detach();
         let library_search =
             cx.new(|cx| input::TextInput::new(cx, "").with_placeholder("Search savegames…"));
         cx.observe(&library_search, |this, search, cx| {
@@ -232,7 +256,12 @@ impl Manager {
             }
         })
         .detach();
-        let select = select::State::new(preferences.appearance, preferences.rack_view, window, cx);
+        let select = select::State::new(
+            preferences.appearance,
+            preferences.designer_view(),
+            window,
+            cx,
+        );
         Self {
             discovery: Discovery::default(),
             sources_open: false,
@@ -252,6 +281,7 @@ impl Manager {
             dependency_blocks: BTreeMap::new(),
             selected_run: None,
             plan: None,
+            review_open: false,
             operation: None,
             activity_id: 0,
             folder_picker: None,
@@ -270,7 +300,11 @@ impl Manager {
             previous_library: None,
             library_started: None,
             after_load_notice: None,
-            focus: cx.focus_handle(),
+            focus: {
+                let focus = cx.focus_handle();
+                focus.focus(window);
+                focus
+            },
             creator: creator::Creator::new(window, cx),
             runs: runs::Runs::new(cx),
             ui,
@@ -281,18 +315,25 @@ impl Manager {
             explorer: explorer::Explorer::new(cx),
             planner: planner::Planner::new(cx),
             library_search,
+            mod_search,
+            mod_query: String::new(),
             library_query: String::new(),
+            library_search_open: false,
+            snapshot_formats: BTreeMap::new(),
             library_beta: None,
             mod_status_pending: BTreeSet::new(),
             mod_status_generation: 0,
             scrolls: std::array::from_fn(|_| scrollbars::ScrollState::new()),
             select,
             dialog_key: None,
+            initial_discovery: false,
+            home: home::Home::new(cx),
             header: noryx_ui::header::HeaderGesture::default(),
             updater: updater::Updater::default(),
             editor: editor_ui::Editor::new(window, cx),
             notifications: None,
             catalog_theme: None,
+            viewport_width: 1600.,
             diagnostics: diagnostics_ui::State::new(cx),
         }
     }
@@ -303,6 +344,7 @@ impl Manager {
         }
         self.mod_status_generation = self.mod_status_generation.wrapping_add(1);
         self.mod_status_pending.clear();
+        self.snapshot_formats.clear();
         let progress = self.begin_activity(loading::Operation::Discover, cx);
         self.status = "Refreshing your save library…".into();
         self.error = false;
@@ -342,6 +384,7 @@ impl Manager {
                     this.status =
                         "Uptime was not found. Open Settings to choose its folder.".into();
                 }
+                this.initial_discovery = false;
                 cx.notify();
             });
         })
@@ -350,6 +393,9 @@ impl Manager {
     }
 
     fn select(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.select_exact(path, None, cx);
+    }
+    fn select_exact(&mut self, path: PathBuf, expected: Option<String>, cx: &mut Context<Self>) {
         if self.is_busy() {
             return;
         }
@@ -393,6 +439,10 @@ impl Manager {
                 "Reading saved registrations",
             );
             let save = save::read_editor(&path, game.as_deref())?;
+            anyhow::ensure!(
+                expected.is_none_or(|hash| hash == save.source_hash),
+                "This snapshot has changed. Choose a snapshot in the savegame editor."
+            );
             crate::progress::phase(
                 &|message| {
                     drop(progress.try_send(message.to_owned()));
@@ -438,6 +488,7 @@ impl Manager {
                             entry.modded = crate::library::modded_marker(&save);
                         }
                         this.loaded = Some(save);
+                        this.remember_snapshot();
                         this.initialize_editor(analysis, cx);
                         this.removal_blocks = blocks;
                         this.installed = installed;
@@ -695,15 +746,19 @@ mod diagnostics_ui;
 mod editor_ui;
 mod explorer;
 mod folder_picker;
+mod home;
 mod insights;
 mod inventory_ui;
+mod islands;
 mod mod_index;
 mod navigation;
 mod notices;
 mod numeric;
 mod planner;
 mod runs;
+mod site_art;
 mod sources;
+mod startup;
 mod status_bar;
 use noryx_ui::input;
 mod layout;
@@ -717,6 +772,7 @@ mod dialogs;
 mod scrollbars;
 mod select;
 mod settings;
+mod snapshot_review;
 mod theme;
 mod update_page;
 mod updater;
@@ -726,17 +782,24 @@ mod views;
 mod widgets;
 impl Render for Manager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.viewport_width = f32::from(window.viewport_size().width);
         self.sync_theme(window, cx);
         window.set_rem_size(px(16.));
         self.sync_editor(cx);
         self.sync_inventory_query(cx);
+        self.sync_catalog_source(window, cx);
         self.sync_select_controls(cx);
+        self.sync_hologram(cx);
         if !cx.has_global::<noryx_ui::catalog::controls::Theme>() {
             noryx_ui::catalog::init(cx);
         }
         if self.catalog_theme != Some(self.ui) {
             noryx_ui::catalog::apply_theme(self.ui.0, window, cx);
             self.catalog_theme = Some(self.ui);
+        }
+
+        if let Some(card) = self.setup_card(cx) {
+            return card.into_any_element();
         }
         self.sync_dialogs(window, cx);
         let ui = self.ui;
@@ -755,17 +818,20 @@ impl Render for Manager {
             .text_color(ui.rgb(TEXT))
             .font_family(self.ui.font_family())
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::shell_key))
             .capture_any_mouse_down(cx.listener(Self::press_header))
             .on_mouse_move(cx.listener(Self::move_header))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| {
+                    this.editor.inspector_drag = None;
                     this.header.release();
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| {
+                    this.editor.inspector_drag = None;
                     this.header.release();
                 }),
             )
@@ -785,11 +851,11 @@ impl Render for Manager {
             }))
             .on_action(cx.listener(|this, _: &Preview, _, cx| {
                 if this.page == Page::ModManager {
-                    this.preview(cx);
+                    this.request_review(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &SaveVariant, _, cx| {
-                if this.page == Page::ModManager {
+                if this.page == Page::ModManager && !this.review_open {
                     this.save_variant(cx);
                 }
             }))
@@ -803,7 +869,6 @@ impl Render for Manager {
                 div()
                     .flex_1()
                     .px_2()
-                    .pb_2()
                     .min_h_0()
                     .min_w_0()
                     .overflow_hidden()
@@ -819,7 +884,8 @@ impl Render for Manager {
                         true,
                     )),
             )
-            .child(self.status_bar(cx))
+            .child(self.status_bar(window, cx))
+            .children(self.command_overlay(cx))
             .children(
                 self.notifications
                     .as_ref()
@@ -827,7 +893,7 @@ impl Render for Manager {
             )
             .children(dialog_layer)
             .children(self.rack_confirmation(cx));
-        noryx_ui::shell::surface(surface, window)
+        noryx_ui::shell::surface(surface, window).into_any_element()
     }
 }
 
@@ -930,7 +996,8 @@ fn run_internal(audit_folder: Option<PathBuf>, release_assets: Option<PathBuf>) 
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     display_id: display.map(|display| display.id()),
-                    focus: audit_folder.is_none(),
+                    show: !cfg!(windows) || audit_folder.is_some(),
+                    focus: audit_folder.is_none() && !cfg!(windows),
                     window_background: noryx_ui::shell::background(),
                     window_min_size: Some(minimum),
                     titlebar: Some(TitlebarOptions {
@@ -1010,7 +1077,14 @@ fn run_internal(audit_folder: Option<PathBuf>, release_assets: Option<PathBuf>) 
                             Ok(())
                         })
                     })
-                    .and_then(|value| value)
+                    .and_then(|value| value)?;
+                #[cfg(windows)]
+                if audit_folder.is_none() {
+                    handle.update(cx, |_, window, _| {
+                        crate::native_window::show_prepared(window)
+                    })?;
+                }
+                Ok(())
             });
             if let Err(failure) = configured {
                 *error.borrow_mut() = Some(format!("{failure:#}"));
@@ -1056,10 +1130,10 @@ mod public_navigation_tests {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod selection_regression;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod search_regression;
 
 #[cfg(all(test, any(windows, target_os = "linux")))]

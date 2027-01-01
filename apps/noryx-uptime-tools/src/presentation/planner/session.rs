@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Exit {
     Projects,
+    Detach,
     Window,
     Update,
 }
@@ -17,7 +18,11 @@ impl Planner {
                 .path
                 .as_deref()
                 .ok_or_else(|| anyhow::anyhow!("No local design folder"))?;
-            self.book.commit_edit(path, base)?;
+            if let Some(edit) = &mut self.template_edit {
+                edit.save(self.book.current(), path)?;
+            } else {
+                self.book.commit_edit(path, base)?;
+            }
             self.previous = None;
             self.original = None;
         }
@@ -30,7 +35,9 @@ impl Manager {
         let s = &mut self.planner;
         if s.stage == Stage::Designer && s.resume.is_none() {
             s.resume = Some(if s.default_pending {
-                self.preferences.rack_view
+                self.preferences.designer_view()
+            } else if s.editing_3d() {
+                theme::RackView::Design
             } else if s.live {
                 theme::RackView::Live
             } else if s.scene {
@@ -41,12 +48,13 @@ impl Manager {
         }
         self.close_rack_scene(cx);
         // The current catalog owns the prepared fronts until a source refresh.
+        self.planner.views.menu = false;
         self.planner.project_menu = None;
         self.planner.menu = None;
         self.planner.sources_open = false;
     }
     pub(in crate::presentation) fn allow_rack_close(&mut self, cx: &mut Context<Self>) -> bool {
-        self.confirm_rack_exit(Exit::Window, cx)
+        !self.library_pending() && self.confirm_rack_exit(Exit::Window, cx)
     }
     pub(in crate::presentation) fn allow_rack_update(&mut self, cx: &mut Context<Self>) -> bool {
         self.confirm_rack_exit(Exit::Update, cx)
@@ -100,6 +108,7 @@ impl Manager {
             Exit::Projects => self.rack_stage(Stage::Projects, cx),
             Exit::Update => self.confirm_update(cx),
             Exit::Window => window.remove_window(),
+            Exit::Detach => self.open_detached(self.planner.book.active, cx),
         }
     }
     pub(in crate::presentation) fn rack_confirmation(
@@ -117,12 +126,24 @@ impl Manager {
             .w(px(456.))
             .shadow_lg()
             .child(
-                ui.label("Save rack changes?", TEXT, FONT_HEADING)
-                    .font_weight(FontWeight::SEMIBOLD),
+                ui.label(
+                    if self.planner.template_edit.is_some() {
+                        "Save template changes?"
+                    } else {
+                        "Save rack changes?"
+                    },
+                    TEXT,
+                    FONT_HEADING,
+                )
+                .font_weight(FontWeight::SEMIBOLD),
             )
             .child(ui.label(self.planner.book.current().name.clone(), TEXT, FONT_BODY))
             .child(ui.meta(match exit {
                 Exit::Window => "Save your design before closing Uptime Tools.",
+                Exit::Detach => "Save the current changes to open this rack in a new window.",
+                Exit::Projects if self.planner.template_edit.is_some() => {
+                    "Save this shared template before returning to Templates."
+                }
                 Exit::Projects => "Save your design before returning to Projects.",
                 Exit::Update => "Save your design before installing the update.",
             }))
@@ -142,19 +163,28 @@ impl Manager {
                                 cx.notify();
                             })),
                     )
+                    .when(exit != Exit::Detach, |row| {
+                        row.child(
+                            ui.button("discard-close", "Discard changes", false, true)
+                                .debug_selector(|| "rack-discard-close".into())
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.finish_design(false, w, cx)),
+                                ),
+                        )
+                    })
                     .child(
-                        ui.button("discard-close", "Discard changes", false, true)
-                            .debug_selector(|| "rack-discard-close".into())
-                            .on_click(
-                                cx.listener(|this, _, w, cx| this.finish_design(false, w, cx)),
-                            ),
-                    )
-                    .child(
-                        ui.button("save-close", "Save", true, true)
-                            .debug_selector(|| "rack-save-close".into())
-                            .on_click(
-                                cx.listener(|this, _, w, cx| this.finish_design(true, w, cx)),
-                            ),
+                        ui.button(
+                            "save-close",
+                            if exit == Exit::Detach {
+                                "Save & open"
+                            } else {
+                                "Save"
+                            },
+                            true,
+                            true,
+                        )
+                        .debug_selector(|| "rack-save-close".into())
+                        .on_click(cx.listener(|this, _, w, cx| this.finish_design(true, w, cx))),
                     ),
             );
         Some(

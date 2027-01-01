@@ -1,6 +1,21 @@
 use super::*;
 use data::Design;
+mod library;
+mod templates;
+pub(super) use templates::TemplateEdit;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum LibraryPage {
+    Projects,
+    Templates,
+    Trash,
+}
+pub(super) use library::LibraryDialog;
 use noryx_ui::icons::IconName;
+
+const OPEN_RACK: &str = "Open";
+const OPEN_WINDOW: &str = "Open in new Window";
+const PLACE_RACK: &str = "Place in Save";
 
 #[derive(Clone)]
 struct RackDrag {
@@ -54,7 +69,7 @@ impl Manager {
             return;
         }
         if let Some(path) = &s.path {
-            match Book::load(path) {
+            match Book::open_projects(path, chrono::Utc::now().timestamp()) {
                 Ok(book) => {
                     if s.project.is_some_and(|i| i >= book.projects.len()) {
                         s.project = None;
@@ -66,6 +81,7 @@ impl Manager {
                     }) {
                         s.folder = None;
                     }
+                    s.reset_pick();
                     s.book = book;
                     s.previous = None;
                     s.preview = None;
@@ -80,10 +96,12 @@ impl Manager {
             }
         }
     }
-    fn open_detached(&mut self, i: usize, cx: &mut Context<Self>) {
+    pub(super) fn open_detached(&mut self, i: usize, cx: &mut Context<Self>) {
         let s = &self.planner;
         let mut book = s.book.clone();
+        let sources = s.sources.clone();
         let fronts = s.fronts.clone();
+        let backs = s.backs.clone();
         book.active = i;
         let title = format!("Rack Studio | {}", book.current().name);
         let (path, list, price, locked) = (
@@ -127,7 +145,9 @@ impl Manager {
                     s.owner = Some(owner);
                     s.path = path;
                     s.list = list;
+                    s.sources = sources;
                     s.fronts = fronts;
+                    s.backs = backs;
                     s.cassette_price = price;
                     s.book = book;
                     s.locked = locked;
@@ -170,6 +190,18 @@ impl Manager {
         self.planner.resume = None;
         let s = &mut self.planner;
         let returning = stage == Stage::Projects && s.stage != Stage::Projects;
+        if let Some(editor) = s.template_edit.take() {
+            s.book = editor.library;
+            s.previous = None;
+            s.library_page = LibraryPage::Templates;
+            s.title
+                .update(cx, |field, cx| field.set_value(&s.book.current().name, cx));
+        }
+        s.spatial.enabled = false;
+        s.views.open(stage == Stage::Designer, &self.preferences);
+        s.labels = self.preferences.rack_labels.unwrap_or(true);
+        s.labels_3d = self.preferences.labels_3d();
+        s.template_catalog = false;
         s.stage = stage;
         s.preview = None;
         s.reset_pick();
@@ -178,11 +210,16 @@ impl Manager {
         for handle in &s.scroll {
             handle.scroll_to_start();
         }
-        if stage == Stage::Designer {
+        if stage == Stage::Placement {
+            s.placement_search
+                .update(cx, |field, cx| field.set_value("", cx));
+            self.show_rack_scene(cx);
+        } else if stage == Stage::Designer {
             s.previous = None;
             let d = s.book.current();
             s.project = Some(d.project);
             s.folder = d.group;
+            self.remember_rack();
             self.start_default_view(cx);
         }
         if returning {
@@ -193,6 +230,7 @@ impl Manager {
     fn browse(&mut self, project: Option<usize>, folder: Option<usize>, cx: &mut Context<Self>) {
         self.close_rack_scene(cx);
         let s = &mut self.planner;
+        s.library_page = LibraryPage::Projects;
         s.project_search
             .update(cx, |field, cx| field.set_value("", cx));
         if let Some(p) = project {
@@ -216,6 +254,10 @@ impl Manager {
                 location(&s.book, s.project.expect("Project selection"), s.folder)
             }
             Create::RenameRack(i) => s.book.plans[i].name.clone(),
+            Create::Template(Some(i)) => s.book.templates[i].name.clone(),
+            Create::ProjectSettings => s.book.projects[s.project.expect("Project selection")]
+                .name
+                .clone(),
             _ => String::new(),
         };
         s.folder_name
@@ -228,6 +270,9 @@ impl Manager {
         let s = &self.planner;
         let title = match kind {
             Create::Project => "New project",
+            Create::Template(None) => "New template",
+            Create::Template(Some(_)) => "Rename template",
+            Create::ProjectSettings => "Project settings",
             Create::Folder => "New folder",
             Create::RenameRack(_) => "Rename rack",
             Create::RenameLocation if s.folder.is_some() => "Rename folder",
@@ -242,6 +287,9 @@ impl Manager {
                 ui.label(title, TEXT, FONT_HEADING)
                     .font_weight(FontWeight::SEMIBOLD),
             )
+            .when(kind == Create::ProjectSettings, |body| {
+                body.child(ui.meta("Project name"))
+            })
             .child(s.folder_name.clone())
             .when_some(s.error.clone(), |v, e| v.child(ui.meta(e)))
             .child(
@@ -259,7 +307,12 @@ impl Manager {
                     .child(
                         ui.button(
                             "confirm-create",
-                            if matches!(kind, Create::Project | Create::Folder) {
+                            if kind == Create::ProjectSettings {
+                                "Save"
+                            } else if matches!(
+                                kind,
+                                Create::Project | Create::Folder | Create::Template(None)
+                            ) {
                                 "Create"
                             } else {
                                 "Rename"
@@ -271,7 +324,15 @@ impl Manager {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let s = &this.planner;
                             let name = s.folder_name.read(cx).value().trim().to_owned();
-                            let folder = s.folder;
+                            if let Create::Template(index) = kind {
+                                this.name_template(index, name, cx);
+                                return;
+                            }
+                            let folder = if kind == Create::ProjectSettings {
+                                None
+                            } else {
+                                s.folder
+                            };
                             let project = s.project;
                             this.design_change(cx, |b| match kind {
                                 Create::Project => b.new_project(name),
@@ -279,7 +340,8 @@ impl Manager {
                                     b.plans[i].name = name;
                                     Ok(())
                                 }
-                                Create::RenameLocation => {
+                                Create::Template(_) => anyhow::bail!("Open Templates first."),
+                                Create::ProjectSettings | Create::RenameLocation => {
                                     let p = project
                                         .ok_or_else(|| anyhow::anyhow!("Select a project"))?;
                                     if let Some(i) = folder {
@@ -320,6 +382,116 @@ impl Manager {
                     ),
             )
     }
+    fn remember_rack(&mut self) {
+        let s = &self.planner;
+        if s.template_edit.is_some() || s.owner.is_some() {
+            return;
+        }
+        let b = &s.book;
+        let d = b.current();
+        self.home.record(
+            home::Target::Rack {
+                library: s.path.clone(),
+                index: b.active,
+                project: d.project,
+                epoch: b.removal_epoch,
+                name: d.name.clone(),
+                project_name: b.project().name.clone(),
+            },
+            d.name.clone(),
+            format!(
+                "{}  ·  {}U  ·  {}",
+                b.project().name,
+                d.size,
+                device_count(d.devices.len())
+            ),
+        );
+    }
+
+    pub(in crate::presentation) fn home_rack(
+        &mut self,
+        target: Option<home::Target>,
+        create: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.planner.stage == Stage::Placement {
+            self.home_notice(
+                "Finish or leave the active placement before switching racks.",
+                cx,
+            );
+            return;
+        }
+        if let Some(home::Target::Rack {
+            index,
+            project,
+            epoch,
+            name,
+            project_name,
+            library,
+        }) = &target
+        {
+            let b = &self.planner.book;
+            if self.planner.path.as_ref() != library.as_ref() {
+                self.home_notice("This rack belongs to another library. Check the application folder in General settings.",cx);
+                return;
+            }
+            if self.planner.stage == Stage::Designer
+                && self.planner.template_edit.is_none()
+                && b.active == *index
+                && b.removal_epoch == *epoch
+                && b.current().project == *project
+                && b.current().name == *name
+                && b.project().name == *project_name
+            {
+                self.remember_rack();
+                return;
+            }
+        }
+        if self.planner.stage != Stage::Projects {
+            self.rack_stage(Stage::Projects, cx);
+            if self.planner.stage != Stage::Projects {
+                return;
+            }
+        } else {
+            self.refresh_projects(cx);
+        }
+        if self.planner.locked.is_some() || self.planner.error.is_some() {
+            return;
+        }
+        let s = &self.planner;
+        if let Some(home::Target::Rack {
+            index,
+            project,
+            epoch,
+            name,
+            project_name,
+            ..
+        }) = target
+        {
+            if s.book.removal_epoch == epoch
+                && s.book
+                    .plans
+                    .get(index)
+                    .is_some_and(|d| d.project == project && d.name == name)
+                && s.book
+                    .projects
+                    .get(project)
+                    .is_some_and(|p| p.name == project_name)
+            {
+                self.enter_design(index, Stage::Designer, cx);
+            } else {
+                self.browse(None, None, cx);
+                self.home_notice(
+                    "Rack renamed, removed or reorganized. Choose it again in Projects.",
+                    cx,
+                );
+            }
+        } else if create && let Some(p) = s.project {
+            self.new_design(p, s.folder, cx);
+        } else {
+            self.browse(None, None, cx);
+        }
+    }
     fn select_design(&mut self, i: usize, cx: &mut Context<Self>) {
         let scene = self.planner.scene;
         self.close_rack_scene(cx);
@@ -340,18 +512,6 @@ impl Manager {
         });
         if self.planner.error.is_none() {
             self.rack_stage(stage, cx);
-        }
-    }
-    fn duplicate_design(&mut self, i: usize, cx: &mut Context<Self>) {
-        self.design_change(cx, |b| {
-            let d = b.plans[i].clone();
-            b.add_design(d.project, d.group);
-            let name = b.current().name.clone();
-            *b.edit() = Design { name, ..d };
-            Ok(())
-        });
-        if self.planner.error.is_none() {
-            self.select_design(self.planner.book.active, cx);
         }
     }
     fn new_design(&mut self, p: usize, folder: Option<usize>, cx: &mut Context<Self>) {
@@ -389,7 +549,6 @@ impl Manager {
             .id("project-context")
             .debug_selector(|| "project-context".into())
             .occlude()
-            .bg(ui.rgb(SURFACE))
             .p_1()
             .flex()
             .flex_col()
@@ -402,21 +561,26 @@ impl Manager {
                 v.planner.project_menu = None;
                 cx.notify();
             }));
-        let actions: &[&str] = match item {
-            Entry::Home => &["New project"],
-            Entry::Location(..) => &["Rename", "New folder inside", "New rack inside"],
+        let actions: &[(&str, IconName)] = match item {
+            Entry::Home => &[("New project", IconName::FolderPlus)],
+            Entry::Location(..) => &[
+                ("Rename", IconName::Pencil),
+                ("New folder inside", IconName::FolderPlus),
+                ("New rack inside", IconName::Server),
+            ],
             Entry::Rack(_) => &[
-                "Open rack",
-                "Open in new window",
-                "Place rack in savegame",
-                "Rename",
-                "Duplicate",
+                (OPEN_RACK, IconName::FolderOpen),
+                (OPEN_WINDOW, IconName::ExternalLink),
+                (PLACE_RACK, IconName::Database),
+                ("Rename", IconName::Pencil),
+                ("Duplicate…", IconName::Copy),
+                ("Move to Trash…", IconName::Trash),
+                ("Export rack…", IconName::ExternalLink),
             ],
         };
-        for (n, &action) in actions.iter().enumerate() {
+        for (n, &(action, icon)) in actions.iter().enumerate() {
             menu = menu.child(
-                ui.select_option(("project-action", n), action, false, false)
-                    .h(px(30.))
+                self.context_action(("project-action", n), icon, action, "")
                     .debug_selector(move || format!("project-action-{n}"))
                     .on_click(cx.listener(move |v, _, window, cx| {
                         v.planner.project_menu = None;
@@ -435,7 +599,12 @@ impl Manager {
                                 1 => v.open_detached(i, cx),
                                 2 => v.enter_design(i, Stage::Placement, cx),
                                 3 => v.begin_create(Create::RenameRack(i), window, cx),
-                                _ => v.duplicate_design(i, cx),
+                                4 => v.duplicate_design(i, cx),
+                                6 => v.portable(
+                                    Some(files::Document::device(&v.planner.book.plans[i], false)),
+                                    cx,
+                                ),
+                                _ => v.delete_design(i, cx),
                             },
                         }
                         cx.notify();
@@ -506,7 +675,10 @@ impl Manager {
                     .items_center()
                     .rounded_md()
                     .cursor_pointer()
-                    .when(s.project.is_none(), |v| v.bg(ui.rgb(HOVER)))
+                    .when(
+                        s.library_page == LibraryPage::Projects && s.project.is_none(),
+                        |v| v.bg(ui.rgb(HOVER)),
+                    )
                     .hover(move |v| v.bg(ui.rgb(HOVER)))
                     .child(self.pm_icon(IconName::DashboardSquare01))
                     .child(ui.label("All projects", TEXT, FONT_BODY).flex_1())
@@ -532,7 +704,9 @@ impl Manager {
             let mut stack = vec![(0usize, 0usize)];
             while let Some((index, depth)) = stack.pop() {
                 let f = index.checked_sub(1);
-                let current = s.project == Some(p) && s.folder == f;
+                let current = s.library_page == LibraryPage::Projects
+                    && s.project == Some(p)
+                    && s.folder == f;
                 let expanded = s.expanded.contains(&(p, f));
                 if expanded {
                     stack.extend(children[index].iter().map(|&i| (i, depth + 1)));
@@ -621,14 +795,74 @@ impl Manager {
                     .child(s.scroll[0].view(ui.0, scrollbars::Area::Summary, tree)),
             )
             .child(
-                ui.island().p_2().child(
-                    ui.button("new-project", "+ New project", false, true)
+                ui.island()
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(self.library_link(
+                        LibraryPage::Templates,
+                        "open-templates",
+                        "Templates",
+                        "noryx-icons/boxes.svg",
+                        b.templates.len(),
+                        cx,
+                    ))
+                    .child(self.library_link(
+                        LibraryPage::Trash,
+                        "open-trash",
+                        "Trash",
+                        "noryx-icons/trash.svg",
+                        b.trash.len(),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(
+                                ui.icon_button(
+                                    "studio-import",
+                                    IconName::FileImport,
+                                    "Import…",
+                                    false,
+                                    s.locked.is_none(),
+                                )
+                                .flex_grow()
+                                .on_click(cx.listener(|v, _, _, cx| v.portable(None, cx))),
+                            )
+                            .child(
+                                ui.icon_button(
+                                    "library-files",
+                                    IconName::FolderOpen,
+                                    "Show files",
+                                    false,
+                                    s.path.is_some(),
+                                )
+                                .flex_grow()
+                                .on_click(cx.listener(
+                                    |v, _, _, cx| {
+                                        if let Some(p) = &v.planner.path {
+                                            cx.reveal_path(&p.with_file_name("Projects"));
+                                        }
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        ui.icon_button(
+                            "new-project",
+                            IconName::PlusSign,
+                            "New project",
+                            false,
+                            true,
+                        )
                         .w_full()
                         .debug_selector(|| "new-project".into())
                         .on_click(
                             cx.listener(|v, _, w, cx| v.begin_create(Create::Project, w, cx)),
                         ),
-                ),
+                    ),
             )
     }
 
@@ -711,61 +945,105 @@ impl Manager {
                         ),
                 )
                 .child(crumbs)
-                .child(ui.button("rename-folder", "Rename", false, true).on_click(
-                    cx.listener(|v, _, w, cx| v.begin_create(Create::RenameLocation, w, cx)),
-                ))
                 .child(
-                    ui.button("new-folder", "New folder", false, true)
+                    ui.icon_button(
+                        "project-export",
+                        IconName::FileExport,
+                        "Export…",
+                        false,
+                        true,
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.portable(Some(files::Document::project(&v.planner.book, p)), cx)
+                    })),
+                )
+                .child(
+                    ui.icon_button(
+                        "project-settings",
+                        IconName::Settings02,
+                        "Project settings",
+                        false,
+                        true,
+                    )
+                    .debug_selector(|| "project-settings".into())
+                    .on_click(
+                        cx.listener(|v, _, w, cx| v.begin_create(Create::ProjectSettings, w, cx)),
+                    ),
+                );
+        } else {
+            line = line.child(self.pm_icon(IconName::DashboardSquare01)).child(
+                ui.label("All projects", TEXT, FONT_TITLE)
+                    .font_weight(FontWeight::SEMIBOLD),
+            );
+        }
+        self.project_header("project-path").child(line)
+    }
+
+    fn explorer_tools(&self, narrow: bool, cx: &Context<Self>) -> Div {
+        let s = &self.planner;
+        let ui = self.ui;
+        let mut actions = div()
+            .debug_selector(|| "explorer-actions".into())
+            .flex()
+            .gap_2()
+            .items_center()
+            .flex_none();
+        if let Some(p) = s.project {
+            let folder = s.folder;
+            actions = actions
+                .child(
+                    ui.icon_button("new-folder", IconName::FolderAdd, "New folder", false, true)
                         .debug_selector(|| "new-folder".into())
                         .on_click(cx.listener(|v, _, w, cx| v.begin_create(Create::Folder, w, cx))),
                 )
                 .child(self.preset_button(cx))
                 .child(
-                    ui.button("new-rack", "+ New rack", true, true)
+                    ui.icon_button("new-rack", IconName::PlusSign, "New rack", true, true)
                         .debug_selector(|| "new-rack".into())
                         .on_click(cx.listener(move |v, _, _, cx| v.new_design(p, folder, cx))),
                 );
         } else {
-            line = line
-                .child(ui.label("Projects", TEXT, FONT_TITLE).flex_1())
-                .child(
-                    ui.button("project-create", "+ New project", true, true)
-                        .on_click(
-                            cx.listener(|v, _, w, cx| v.begin_create(Create::Project, w, cx)),
-                        ),
-                );
+            actions = actions.child(
+                ui.icon_button(
+                    "project-create",
+                    IconName::PlusSign,
+                    "New project",
+                    true,
+                    true,
+                )
+                .on_click(cx.listener(|v, _, w, cx| v.begin_create(Create::Project, w, cx))),
+            );
         }
-        ui.island()
+        let filters = div()
+            .debug_selector(|| "explorer-filters".into())
             .flex()
-            .flex_col()
-            .p_3()
-            .flex_none()
+            .h(px(32.))
+            .when(!narrow, |v| v.flex_1())
+            .min_w_0()
+            .items_center()
             .gap_2()
-            .child(line)
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .max_w(px(460.))
-                            .child(s.project_search.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .max_w(if compact { px(0.) } else { px(10000.) }),
-                    )
-                    .child(ui.meta("Sort by"))
-                    .child(
-                        self.select_button(select::Target::ProjectSort, cx)
-                            .w(px(130.)),
-                    ),
+                    .min_w_0()
+                    .flex_1()
+                    .max_w(px(460.))
+                    .child(s.project_search.clone()),
             )
+            .child(ui.meta("Sort by"))
+            .child(
+                self.select_button(select::Target::ProjectSort, cx)
+                    .w(px(130.)),
+            );
+        div()
+            .flex()
+            .gap_2()
+            .flex_none()
+            .mb_3()
+            .when(narrow, |r| r.flex_col())
+            .child(filters)
+            .child(actions)
     }
+
     fn project_contents(&self, cx: &Context<Self>) -> Div {
         let ui = self.ui;
         let s = &self.planner;
@@ -948,7 +1226,7 @@ impl Manager {
                             ui.meta(if search {
                                 path_label(b, d.project, d.group)
                             } else {
-                                format!("{} devices", d.devices.len())
+                                device_count(d.devices.len())
                             })
                             .truncate(),
                         ),
@@ -1016,13 +1294,6 @@ impl Manager {
                             .font_weight(FontWeight::SEMIBOLD)
                             .flex_1(),
                     )
-                    .when_some(selected, |v, (i, _)| {
-                        v.child(
-                            ui.button("preview-window", "Open in new window", false, s.ready)
-                                .debug_selector(|| "preview-window".into())
-                                .on_click(cx.listener(move |v, _, _, cx| v.open_detached(i, cx))),
-                        )
-                    })
                     .child(
                         ui.button("close-preview", "×", false, selected.is_some())
                             .on_click(cx.listener(|v, _, _, cx| {
@@ -1057,7 +1328,7 @@ impl Manager {
                 ),
             );
         };
-        let mut modes = div().flex().items_center().gap_1().flex_none();
+        let mut modes = ui.segment_track();
         for (n, name) in ["Layout", "3D", "Devices"].into_iter().enumerate() {
             let active = if s.scene {
                 n == 1
@@ -1067,42 +1338,43 @@ impl Manager {
                 n == 0
             };
             modes = modes.child(
-                ui.button_variant(
-                    ("preview-mode", n),
-                    name,
-                    if active {
-                        noryx_ui::ButtonVariant::Primary
-                    } else {
-                        noryx_ui::ButtonVariant::Ghost
-                    },
-                    noryx_ui::ControlSize::Default,
-                    n != 1 || s.ready,
-                )
-                .debug_selector(move || format!("preview-mode-{n}"))
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    v.planner.preview_devices = n == 2;
-                    v.planner.scroll[4].scroll_to_start();
-                    if n == 1 {
-                        if !v.planner.scene {
-                            v.show_rack_scene(cx);
+                ui.segment(("preview-mode", n), name, active, n != 1 || s.ready)
+                    .debug_selector(move || format!("preview-mode-{n}"))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.planner.preview_devices = n == 2;
+                        v.planner.scroll[4].scroll_to_start();
+                        if n == 1 {
+                            if !v.planner.scene {
+                                v.show_rack_scene(cx);
+                            }
+                        } else {
+                            v.close_rack_scene(cx);
+                            v.rack_front(cx);
                         }
-                    } else {
-                        v.close_rack_scene(cx);
-                        v.rack_front(cx);
-                    }
-                    cx.notify();
-                })),
+                        cx.notify();
+                    })),
             );
         }
-        modes = modes
+        modes = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_none()
+            .child(modes)
             .child(div().flex_1())
-            .when(!s.scene && !s.preview_devices, |v| {
+            .when(!s.preview_devices && !s.scene, |v| {
                 v.child(
-                    ui.button("preview-labels", "Labels", s.preview_labels, true)
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.planner.preview_labels = !v.planner.preview_labels;
-                            cx.notify();
-                        })),
+                    ui.smooth_toggle(
+                        "preview-labels",
+                        "Labels",
+                        s.preview_labels,
+                        noryx_ui::ControlSize::Small,
+                        true,
+                    )
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.planner.preview_labels = !v.planner.preview_labels;
+                        cx.notify();
+                    })),
                 )
             });
         let mut panel = panel
@@ -1191,19 +1463,38 @@ impl Manager {
                     .items_center()
                     .flex_none()
                     .child(
-                        ui.button("preview-open", "Open rack", true, true)
+                        ui.icon_button("preview-open", IconName::FolderOpen, OPEN_RACK, true, true)
                             .debug_selector(|| "preview-open".into())
-                            .flex_1()
+                            .flex_grow()
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 v.enter_design(i, Stage::Designer, cx)
                             })),
                     )
                     .child(
-                        ui.button("preview-place", "Place rack in savegame", false, true)
-                            .debug_selector(|| "preview-place".into())
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                v.enter_design(i, Stage::Placement, cx)
-                            })),
+                        ui.icon_button(
+                            "preview-window",
+                            IconName::ArrowUpRight01,
+                            OPEN_WINDOW,
+                            false,
+                            s.ready,
+                        )
+                        .debug_selector(|| "preview-window".into())
+                        .flex_grow()
+                        .on_click(cx.listener(move |v, _, _, cx| v.open_detached(i, cx))),
+                    )
+                    .child(
+                        ui.icon_button(
+                            "preview-place",
+                            IconName::Database,
+                            PLACE_RACK,
+                            false,
+                            true,
+                        )
+                        .debug_selector(|| "preview-place".into())
+                        .flex_grow()
+                        .on_click(
+                            cx.listener(move |v, _, _, cx| v.enter_design(i, Stage::Placement, cx)),
+                        ),
                     ),
             )
     }
@@ -1211,6 +1502,28 @@ impl Manager {
         let s = &self.planner;
         let ui = self.ui;
         let width = f32::from(window.viewport_size().width);
+        let tree_width = (width * 0.18125).clamp(218., 348.);
+        if s.library_page != LibraryPage::Projects {
+            let content = match s.library_page {
+                LibraryPage::Trash => self.trash_page(cx),
+                LibraryPage::Templates => self.templates_page(cx),
+                LibraryPage::Projects => unreachable!(),
+            };
+            return div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .gap_2()
+                .child(self.project_tree(tree_width, cx))
+                .child(content);
+        }
+        let tree = width >= 1450. || s.preview.is_none();
+        let preview = width >= 1450. || s.preview.is_some();
+        let preview_width = 480.;
+        let center_width = width
+            - 16.
+            - if tree { tree_width + 8. } else { 0. }
+            - if preview { preview_width + 8. } else { 0. };
         let location_entry = s
             .project
             .map_or(Entry::Home, |p| Entry::Location(p, s.folder));
@@ -1244,16 +1557,39 @@ impl Manager {
                             .truncate(),
                     )
                     .when_some(s.preview, |v, i| {
-                        v.child(ui.button("rename-plan", "Rename", false, true).on_click(
-                            cx.listener(move |v, _, w, cx| {
-                                v.begin_create(Create::RenameRack(i), w, cx)
-                            }),
-                        ))
+                        v.child(
+                            ui.icon_button(
+                                "rename-plan",
+                                IconName::PencilEdit01,
+                                "Rename",
+                                false,
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |v, _, w, cx| v.begin_create(Create::RenameRack(i), w, cx),
+                            )),
+                        )
                         .child(
-                            ui.button("duplicate-plan", "Duplicate", false, true)
-                                .on_click(
-                                    cx.listener(move |v, _, _, cx| v.duplicate_design(i, cx)),
-                                ),
+                            ui.icon_button(
+                                "duplicate-plan",
+                                IconName::Copy01,
+                                "Duplicate…",
+                                false,
+                                true,
+                            )
+                            .debug_selector(|| "duplicate-plan".into())
+                            .on_click(cx.listener(move |v, _, _, cx| v.duplicate_design(i, cx))),
+                        )
+                        .child(
+                            ui.icon_button(
+                                "delete-plan",
+                                IconName::Delete02,
+                                "Delete…",
+                                false,
+                                true,
+                            )
+                            .debug_selector(|| "delete-plan".into())
+                            .on_click(cx.listener(move |v, _, _, cx| v.delete_design(i, cx))),
                         )
                     }),
             )
@@ -1265,6 +1601,7 @@ impl Manager {
                     .flex_1()
                     .p_3()
                     .debug_selector(|| "plans-content".into())
+                    .child(self.explorer_tools(center_width < 740., cx))
                     .child(s.scroll[1].view(
                         ui.0,
                         scrollbars::Area::RecordFields,
@@ -1277,15 +1614,12 @@ impl Manager {
                     .py_2()
                     .child(ui.meta("Drag racks to folders. Right-click for more actions.")),
             );
-        let tree = width >= 1450. || s.preview.is_none();
         div()
             .flex()
             .flex_1()
             .min_h_0()
             .gap_2()
-            .when(tree, |v| {
-                v.child(self.project_tree((width * 0.18125).clamp(218., 348.), cx))
-            })
+            .when(tree, |v| v.child(self.project_tree(tree_width, cx)))
             .child(
                 div()
                     .flex()
@@ -1296,9 +1630,7 @@ impl Manager {
                     .child(self.project_bar(width < 1600., cx))
                     .child(center),
             )
-            .when(width >= 1450. || s.preview.is_some(), |v| {
-                v.child(self.preview_panel(if width < 1350. { 440. } else { 480. }, cx))
-            })
+            .when(preview, |v| v.child(self.preview_panel(preview_width, cx)))
             .children(self.project_popup(cx))
     }
     fn preview_rack(&self, d: &Design) -> Div {
@@ -1312,9 +1644,10 @@ impl Manager {
             .rounded_md()
             .p_1();
         for u in (1..=d.size).rev() {
-            let slot = d.at(u);
+            let stack = d.stack(u);
+            let slot = stack.map(|g| g.base).or_else(|| d.at(u));
             let start = slot.map_or(u, |p| p.start);
-            if slot.is_some_and(|p| start + p.item.height - 1 != u) {
+            if slot.is_some_and(|p| start + stack.map_or(p.item.height, |g| g.height) - 1 != u) {
                 continue;
             }
             let mut row = div()
@@ -1331,14 +1664,14 @@ impl Manager {
             if let Some(p) = slot {
                 row = row
                     .child(
-                        s.front_image(&p.item, s.find(&p.item).is_some(), ui)
+                        s.stack_front(stack, p, ui)
                             .debug_selector(move || format!("library-face-{start}"))
                             .h_full()
                             .flex_1()
                             .min_w_0(),
                     )
                     .when(
-                        s.preview_labels && s.fronts.get(&p.item).is_some_and(Option::is_some),
+                        s.preview_labels && s.face(&p.item).is_some_and(Option::is_some),
                         |v| {
                             v.child(
                                 div()
@@ -1358,7 +1691,12 @@ impl Manager {
                                             .text_size(px(12.))
                                             .text_color(rgb(0xffffff))
                                             .truncate()
-                                            .child(p.label().to_owned()),
+                                            .child(
+                                                stack.map_or_else(
+                                                    || p.designer_label(),
+                                                    |g| g.label(),
+                                                ),
+                                            ),
                                     ),
                             )
                         },
