@@ -1,25 +1,9 @@
 //! In-memory GPUI input, synthetic data only. No desktop or filesystem access.
-use super::{Manager, editor_ui, layout, theme};
+use super::{Manager, editor_ui, layout};
 use crate::save;
-use gpui::{
-    Entity, IntoElement, Modifiers, TestAppContext, VisualTestContext, WindowAppearance, point, px,
-    size,
-};
+use gpui::{Entity, IntoElement, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 pub(super) fn fixture(cx: &mut TestAppContext) -> (Entity<Manager>, &mut VisualTestContext) {
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let mut manager = Manager::with_preferences(
-            window,
-            cx,
-            WindowAppearance::Dark,
-            theme::Preferences {
-                rack_labels: Some(true),
-                ..Default::default()
-            },
-        );
-        // The GPUI test window has no native caption or Windows handle.
-        manager.applied_caption = Some(manager.preferences.appearance.dark(window.appearance()));
-        manager
-    });
+    let (view, cx) = cx.add_window_view(Manager::test_window);
     view.update(cx, |this, _| {
         this.selected_run = Some("synthetic-run".into());
         this.selected_save = Some("synthetic.save".into());

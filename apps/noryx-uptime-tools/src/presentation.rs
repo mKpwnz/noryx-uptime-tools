@@ -48,18 +48,7 @@ enum Page {
 
 impl Page {
     fn visible(self) -> bool {
-        cfg!(feature = "diagnostics")
-            || matches!(
-                self,
-                Self::Home
-                    | Self::ModManager
-                    | Self::Sandbox
-                    | Self::Scenarios
-                    | Self::Explorer
-                    | Self::Rack
-                    | Self::Settings
-                    | Self::Updates
-            )
+        self != Self::Diagnostics || cfg!(feature = "diagnostics")
     }
 }
 
@@ -1116,6 +1105,24 @@ fn run_internal(audit_folder: Option<PathBuf>, release_assets: Option<PathBuf>) 
         anyhow::bail!(error);
     }
     Ok(())
+}
+
+#[cfg(test)]
+impl Manager {
+    fn test_window(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut manager = Manager::with_preferences(
+            window,
+            cx,
+            WindowAppearance::Dark,
+            theme::Preferences {
+                rack_labels: Some(true),
+                ..Default::default()
+            },
+        );
+        // The GPUI test window has no native caption or Windows handle.
+        manager.applied_caption = Some(manager.preferences.appearance.dark(window.appearance()));
+        manager
+    }
 }
 
 #[cfg(test)]
