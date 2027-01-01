@@ -635,7 +635,7 @@ fn rack_side_panels() -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 impl Mesh {
     // Match surfaces to 0.01 mm, ignoring material boundaries and draw order.
     pub(crate) fn geometry_signature(&self) -> Vec<[[i32; 3]; 3]> {

@@ -419,7 +419,7 @@ impl Planner {
             &mut self.filters
         }
     }
-    #[cfg(test)]
+    #[cfg(all(test, any(windows, target_os = "linux")))]
     fn results(&self, height: Option<u8>, query: &str) -> Vec<&Product> {
         let mut items = self.catalog_items(height, query);
         self.apply_category(&mut items, height.is_some());

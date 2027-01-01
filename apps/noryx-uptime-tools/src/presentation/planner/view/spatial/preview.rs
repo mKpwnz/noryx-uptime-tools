@@ -63,7 +63,7 @@ impl Preview {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 impl Spatial {
     pub(in crate::presentation::planner) fn visible_preview(&self) -> Option<(u8, u8, u32)> {
         let request = self.preview.requested.as_ref()?;
