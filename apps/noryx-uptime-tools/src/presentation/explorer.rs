@@ -182,8 +182,11 @@ impl Explorer {
             })
             .collect()
     }
+    pub(super) fn selected_package(&self) -> Option<&Package> {
+        self.catalog.packages.get(self.pack)
+    }
     pub(super) fn selected(&self) -> Option<&Model> {
-        self.catalog.packages.get(self.pack)?.models.get(self.model)
+        self.selected_package()?.models.get(self.model)
     }
     pub(super) fn set_rack(&mut self, mesh: Arc<Mesh>) {
         self.revision += 1;
@@ -275,6 +278,8 @@ impl Manager {
         cx.notify();
     }
     pub(super) fn set_references(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.editor.beta.preview.clear(cx);
+        self.reset_racks(cx);
         let s = &mut self.explorer;
         s.references = folder;
         if let Some(i) = s.catalog.packages.iter().position(|p| p.vanilla) {
@@ -494,11 +499,15 @@ impl Manager {
         s.original = false;
         s.message = None;
         s.revision += 1;
+        if self.page == Page::Explorer {
+            self.rack_front(cx);
+        }
         self.render_model(cx);
     }
     // One active worker per window. While dragging, only queue the latest camera.
     pub(super) fn render_model(&mut self, cx: &mut Context<Self>) {
         cx.notify();
+        let shared_face = self.page == Page::Explorer && self.uses_catalog_face();
         let s = &mut self.explorer;
         let viewport = s.viewport;
         if s.rendering || viewport.0 == 0 || viewport.1 == 0 {
@@ -517,7 +526,7 @@ impl Manager {
         } else {
             ((viewport.0 / 2).max(1), (viewport.1 / 2).max(1))
         };
-        let thumbnail_needed = product && s.thumbnail.is_none();
+        let thumbnail_needed = product && !shared_face && s.thumbnail.is_none();
         camera.transparent = true;
         let quick = s.drag.is_some();
         let mesh = s.mesh.clone();

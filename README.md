@@ -1,6 +1,6 @@
 # NORYX | Uptime Tools
 
-The local Home preview adds a grouped navigation bar, command search (Ctrl K) and a compact footer. The version opens Updates. Home keeps up to 64 recent snapshots, rack designs and models with timestamps, pins and the selected category in `home-v1.json` beside the local settings. The search field resets on launch. Opening a reference checks the current source first. Tools opens Home directly. The Savegame editor and Rack Studio share hardware images prepared on first entry to either tool.
+Use **Find command** in the top bar or press **Ctrl+K**. Type a tool name, move through matches with **↑** and **↓**, and press **Enter** to open the highlighted tool. Press **Esc** to close the search. The version opens Updates. Home keeps up to 64 recent snapshots, rack designs and models with timestamps, pins and the selected category in `home-v1.json` beside the local settings. The search field resets on launch. Opening a reference checks the current source first. Tools opens Home directly. The Savegame editor and Rack Studio share hardware images prepared on first entry to either tool.
 
 Edit your Uptime snapshots, manage their hardware mods or create a sandbox with the map, starting money and EDD you choose.
 
@@ -8,7 +8,9 @@ Edit your Uptime snapshots, manage their hardware mods or create a sandbox with 
 
 **Both macOS builds — Apple Silicon (ARM64) and Intel (x64) — are EXPERIMENTAL.** Startup and game integration are unverified. See the platform notes below before downloading.
 
-## Local preview · v0.2.0-rc1
+## Local preview · v0.2.0-rc3
+
+Under **Settings → Game & mods**, **Remove** forgets a custom mod location without deleting any files. Detected locations stay listed. In **3D Design**, face either set of rails to select, move or edit a device. Both sides address the same rack units. Mod Explorer shares the hardware catalog's image for each mounted product and loads the original Vanilla materials.
 
 This Windows development preview uses the Islands controls and a shared hardware preview cache for Rack Studio and Savegame editor. **New run** includes **Scenarios** and **Sandbox**. The savegame library keeps saves and snapshots side by side. The savegame list shows the latest day, local save time and customer count. The Beta badge identifies the branch. Select a table heading to cycle through ascending, descending and original order. Use the toolbar to filter types, change row spacing or clear the current table.
 
@@ -18,7 +20,7 @@ Rack Studio pairs the mounting plan with the hardware catalog. Click the colored
 
 On first launch choose an [application folder](docs/RACK_PLANNER.md#studio-files). Copy existing designs once or start fresh. The source of the initial import stays intact. Before editing an older library with RC1, keep a separate copy if you need to use older builds. The next library write upgrades its index and managed documents to the binary format. Share projects, racks and templates as `.nxp`, `.nxr` and `.nxt` files. The import review compares Uptime versions and required mods with the local catalog.
 
-Build locally with `./build.ps1 -DevOnly`. The versioned Windows executable goes into `dev/v0.2.0-rc1/`. This mode runs the workspace checks and skips public packaging.
+Build locally with `./build.ps1 -DevOnly`. The versioned Windows executable goes into `dev/v0.2.0-rc3/`. This mode runs the workspace checks and skips public packaging.
 
 Rack Studio inserts templates as individual devices while preserving their spacing, names and cassette settings. It combines the group rack and device actions in one movable window. Menus respond immediately to hover, enabled selects show a pointer and Trash supports permanent removal with confirmation. Contiguous groups move as a single unit with a shared label and a full-height preview. The designer includes compact template cards, rack height guides and rail-aligned 3D selection volumes, icon-based device menus, F2 rename, Delete confirmation, grouped moves and removal, reusable group templates, same-height replacement and built-in NORYX styles with a preview dropdown. The 3D designer preserves hardware finishes in its placement preview and lets you hide side panels. Green indicates a free span, red a conflict and blue an installed device. Choose the view or edit defaults from one selector. It retains direct 3D editing, cross-project copies and a 30-day trash folder.
 

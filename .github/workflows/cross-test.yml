@@ -2,7 +2,7 @@ name: Uptime Tools cross-platform tests
 
 on:
     push:
-        branches: [dev-mkpwnz/cross-test-rc1]
+        branches: [dev-mkpwnz/cross-test-rc3]
 
 permissions:
     contents: read

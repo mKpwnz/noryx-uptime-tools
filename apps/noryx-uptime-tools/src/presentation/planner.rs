@@ -673,6 +673,23 @@ impl Manager {
         self.load_next_source(cx);
         self.rack_front(cx);
     }
+    fn explorer_item(&self) -> Option<Item> {
+        let explorer = &self.explorer;
+        let pack = explorer.selected_package()?;
+        Item::from(pack, explorer.selected()?).filter(|item| item.kind != "Rack")
+    }
+
+    pub(super) fn explorer_face(&self) -> Option<Arc<RenderImage>> {
+        self.planner.fronts.get(&self.explorer_item()?)?.clone()
+    }
+
+    pub(super) fn uses_catalog_face(&self) -> bool {
+        self.explorer_item().is_some_and(|item| {
+            !self.planner.ambiguous.contains(&item)
+                && !matches!(self.planner.fronts.get(&item), Some(None))
+        })
+    }
+
     pub(super) fn cached_face(
         &self,
         pack: &crate::explorer::Package,
@@ -800,7 +817,9 @@ impl Manager {
                 && (!self.planner.live || self.explorer.image.is_some()))
     }
     pub(super) fn prepare_racks(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.page, Page::Rack | Page::ModManager) || self.planner.ready {
+        if !matches!(self.page, Page::Rack | Page::ModManager | Page::Explorer)
+            || self.planner.ready
+        {
             return;
         }
         let Catalog { packages, .. } = &self.explorer.catalog;
@@ -920,15 +939,25 @@ impl Manager {
         self.rack_front(cx);
         cx.notify();
     }
-    fn rack_front(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn rack_front(&mut self, cx: &mut Context<Self>) {
         cx.notify();
+        // Browsing loads only the selected product. The two editors drain the
+        // remaining queue using the exact same cache, width and image handles.
+        let selected = if self.page == Page::Explorer {
+            let Some(item) = self.explorer_item() else {
+                return;
+            };
+            Some(item)
+        } else {
+            None
+        };
         let s = &mut self.planner;
         if self.page == Page::ModManager && s.ready && !s.pending && s.preload.is_empty() {
             s.editor_loading = false;
             self.inventory_preview(cx);
             return;
         }
-        if !matches!(self.page, Page::Rack | Page::ModManager)
+        if !matches!(self.page, Page::Rack | Page::ModManager | Page::Explorer)
             || !s.ready
             || s.pending
             || s.preload.is_empty()
@@ -939,7 +968,17 @@ impl Manager {
         let width = s.front_width;
         let mut jobs = Vec::new();
         // Submit bounded batches. GPU meshes are discarded after rendering.
-        for _ in 0..3 {
+        let batch_size = if let Some(selected) = selected {
+            let Some(index) = s.preload.iter().position(|key| key == &selected) else {
+                return;
+            };
+            let last = s.preload.len() - 1;
+            s.preload.swap(index, last);
+            1
+        } else {
+            3
+        };
+        for _ in 0..batch_size {
             let Some(key) = s.preload.pop() else {
                 break;
             };
@@ -978,6 +1017,13 @@ impl Manager {
                         s.backs.insert(key.clone(), back);
                     }
                     s.fronts.insert(key, front);
+                }
+                if v.page == Page::Explorer
+                    && !v.uses_catalog_face()
+                    && v.explorer.selected().is_some()
+                    && v.explorer.image.is_some()
+                {
+                    v.render_model(cx);
                 }
                 v.rack_front(cx);
             });

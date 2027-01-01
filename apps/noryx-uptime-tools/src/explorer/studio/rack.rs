@@ -56,13 +56,17 @@ impl RackGeometry {
         })
     }
     pub(crate) fn project(self, camera: Camera, viewport: (u32, u32), size: u8) -> Vec<[Vec2; 4]> {
-        // Only the front rails are valid drag and drop targets.
         let frame = Projection::new(self.0, camera, viewport);
         let front = rail_depth(size);
-        if frame.eye.z <= front + 0.12 * self.0.span {
-            return Vec::new();
+        let rear = rear_depth(size);
+        let margin = 0.12 * self.0.span;
+        if frame.eye.z > front + margin {
+            frame.rows(size, [-HALF_RAIL, front], [HALF_RAIL, front])
+        } else if frame.eye.z < rear - margin {
+            frame.rows(size, [HALF_RAIL, rear], [-HALF_RAIL, rear])
+        } else {
+            Vec::new()
         }
-        frame.rows(size, [-HALF_RAIL, front], [HALF_RAIL, front])
     }
 
     pub(crate) fn stack_edge(

@@ -47,6 +47,7 @@ impl RackView {
 pub(super) struct Preferences {
     pub appearance: Mode,
     pub avatars: bool,
+    pub custom_mod_locations: Vec<PathBuf>,
     pub rack_view: RackView,
     pub rack_labels: Option<bool>,
     pub rack_labels_3d: Option<bool>,
@@ -58,6 +59,7 @@ impl Default for Preferences {
         Self {
             appearance: Mode::System,
             avatars: true,
+            custom_mod_locations: Vec::new(),
             rack_view: RackView::default(),
             rack_labels: None,
             rack_labels_3d: None,
@@ -113,13 +115,18 @@ impl Preferences {
             .ok_or_else(|| anyhow::anyhow!("Settings directory missing"))?;
         std::fs::create_dir_all(directory)?;
         crate::save::regular_path(directory)?;
+        let bytes = serde_json::to_vec_pretty(self)?;
+        anyhow::ensure!(
+            bytes.len() <= 65536,
+            "Preferences exceed the settings size limit"
+        );
         let temporary = directory.join(format!("settings-{}.tmp", uuid::Uuid::new_v4()));
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
             .create_new(true)
             .write(true)
             .open(&temporary)?;
-        file.write_all(&serde_json::to_vec_pretty(self)?)?;
+        file.write_all(&bytes)?;
         file.sync_all()?;
         drop(file);
         std::fs::rename(temporary, path)?;
@@ -202,6 +209,19 @@ mod tests {
         assert!(!Mode::System.dark(WindowAppearance::Light));
         assert!(!Mode::Light.dark(WindowAppearance::Dark));
         assert!(Mode::Dark.dark(WindowAppearance::Light));
+    }
+
+    #[test]
+    fn new_profiles_start_live_and_custom_roots_survive_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut prefs = Preferences::default();
+        assert_eq!(prefs.designer_view(), super::RackView::Live);
+        prefs.custom_mod_locations.push(dir.path().join("custom"));
+        prefs.save_to(path.clone()).unwrap();
+        let saved: Preferences = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(prefs.custom_mod_locations, saved.custom_mod_locations);
+        assert_eq!(saved.designer_view(), super::RackView::Live);
     }
 
     #[test]

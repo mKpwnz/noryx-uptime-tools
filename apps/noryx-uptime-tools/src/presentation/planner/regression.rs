@@ -635,6 +635,33 @@ fn rack_project_explorer(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn explorer_uses_catalog_image_handle(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+    let (view, cx) = super::editor_regression::fixture(cx);
+    view.update(cx, |v, cx| {
+        let mut pack = crate::explorer::products::source(std::path::Path::new("fixture"));
+        let model = super::Model::from_row(
+            &serde_json::json!({"id":"gateway","rack_units":2}),
+            "Appliance",
+            None,
+        )
+        .unwrap();
+        let item = Item::from(&pack, &model).unwrap();
+        pack.models.push(model);
+        v.explorer.catalog.packages.push(pack);
+        v.choose_model(0, 0, cx);
+        let image = Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::new(32, 6),
+        )]));
+        v.planner.fronts.insert(item.clone(), Some(image.clone()));
+        assert!(v.uses_catalog_face());
+        assert!(Arc::ptr_eq(&v.explorer_face().unwrap(), &image));
+        v.planner.fronts.insert(item, None);
+        assert!(!v.uses_catalog_face());
+    });
+}
+
+#[gpui::test]
 fn rack_3d_interactive(cx: &mut gpui::TestAppContext) {
     use super::editor_regression::{draw, fixture};
     use crate::explorer::studio::{Camera, RackGeometry};
@@ -853,6 +880,30 @@ fn rack_3d_interactive(cx: &mut gpui::TestAppContext) {
     view.read_with(cx, |v, _| {
         assert!(v.planner.batch.prompt.is_none() && v.planner.book.current().at(9).is_some())
     });
+    let rear = Camera {
+        yaw: std::f32::consts::PI,
+        ..camera
+    };
+    view.update(cx, |v, cx| {
+        v.explorer.displayed = Some((rear, (820, 660)));
+        v.planner.batch.picked.clear();
+        cx.notify();
+    });
+    draw(&view, cx);
+    let q = frame.project(rear, (820, 660), 42)[9];
+    let center = (q[0] + q[1] + q[2] + q[3]) * 0.25;
+    let rear_device = point(
+        bounds.left() + bounds.size.width * center.x,
+        bounds.top() + bounds.size.height * center.y,
+    );
+    cx.simulate_click(rear_device, mods);
+    draw(&view, cx);
+    assert!(view.read_with(cx, |v, _| v.planner.marked(9)));
+    right_click(rear_device, cx);
+    draw(&view, cx);
+    assert!(view.read_with(cx, |v, _| v.planner.menu.is_some_and(|(u, _)| u == 9)));
+    cx.simulate_keystrokes("escape");
+    install(cx);
     let original = view.read_with(cx, |v, _| v.planner.book.current().clone());
     view.update(cx, |v, _| {
         let plan = v.planner.book.edit();

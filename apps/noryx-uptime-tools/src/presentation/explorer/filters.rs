@@ -337,9 +337,10 @@ impl Manager {
                 ui.label("Properties", TEXT, FONT_TITLE)
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .when_some(s.thumbnail.clone(), |panel, frame| {
-                panel.child(Self::property_thumbnail(frame, width - 32.))
-            })
+            .when_some(
+                self.explorer_face().or_else(|| s.thumbnail.clone()),
+                |panel, frame| panel.child(Self::property_thumbnail(frame, width - 32.)),
+            )
             .child(tabs)
             .child(s.body.view(ui.0, scrollbars::Area::RecordProperties, rows))
     }

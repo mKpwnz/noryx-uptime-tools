@@ -156,12 +156,47 @@ impl Manager {
                 .rounded(px(4.))
                 .mb_0(),
             );
-        for path in self.discovery.mods.iter().take(16) {
+        for path in self
+            .discovery
+            .mods
+            .iter()
+            .filter(|p| !self.preferences.custom_mod_locations.contains(p))
+        {
             content = content.child(
                 ui.row(
                     "Mod search location",
                     crate::platform::display_path(path),
                     ui.read_only("Detected"),
+                )
+                .rounded(px(4.))
+                .mb_0(),
+            );
+        }
+        for (i, path) in self
+            .preferences
+            .custom_mod_locations
+            .iter()
+            .take(16)
+            .enumerate()
+        {
+            let custom = path.clone();
+            content = content.child(
+                ui.row(
+                    "Custom mod location",
+                    crate::platform::display_path(path),
+                    ui.icon_button(
+                        ("remove-mod-location", i),
+                        noryx_ui::icons::IconName::Trash,
+                        "Remove",
+                        false,
+                        !self.is_busy(),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Err(error) = this.remove_mod_location(&custom, cx) {
+                            this.fail(error);
+                            cx.notify();
+                        }
+                    })),
                 )
                 .rounded(px(4.))
                 .mb_0(),
@@ -333,8 +368,6 @@ impl Manager {
                             scrollbars::Area::Settings,
                             div()
                                 .id("settings-content")
-                                .rounded_lg()
-                                .bg(ui.rgb(BG))
                                 .flex_1()
                                 .min_w_0()
                                 .h_full()
@@ -348,11 +381,14 @@ impl Manager {
                                     self.settings_content(self.settings_section, cx)
                                         .into_any_element(),
                                     self.settings_started,
-                                    ui.rgb(SIDEBAR),
+                                    ui.rgb(BG),
                                     false,
                                 )),
                             cx,
-                        ),
+                        )
+                        .rounded(px(8.))
+                        .bg(ui.rgb(BG))
+                        .overflow_hidden(),
                     ),
             )
     }
@@ -367,6 +403,6 @@ impl Manager {
             Section::RackStudio => self.rack_preferences(cx),
             Section::About => self.about_settings(cx),
         };
-        self.ui.island().w_full().px_5().py_4().child(content)
+        div().w_full().px_5().py_4().child(content)
     }
 }

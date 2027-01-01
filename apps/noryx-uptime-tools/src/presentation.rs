@@ -354,6 +354,7 @@ impl Manager {
             let detected = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.discovery = detected;
+                this.restore_custom_roots();
                 this.start_index(cx);
                 this.operation = None;
                 this.loaded = None;

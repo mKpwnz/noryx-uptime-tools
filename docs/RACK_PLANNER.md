@@ -1,4 +1,4 @@
-# Rack Studio · v0.2.0-rc1 local preview
+# Rack Studio · v0.2.0-rc3 local preview
 
 ## Projects
 
@@ -14,7 +14,7 @@ Different racks can be saved from separate windows. If the same rack was changed
 
 ## Designer
 
-The first time you open a designer, choose a view and whether to show device labels. **Live 3D** is the suggested starting view for new users. **Later** keeps the suggestion for this session. **Save defaults** applies your choices and uses them when opening racks.
+The first time you open a designer, choose a view and whether to show device labels. **Live 3D** is the default for new profiles. It shows the 3D rack beside the mounting plan. **Later** keeps the suggestion for this session. **Save defaults** applies your choices and uses them when opening racks.
 
 Choose **Layout** to edit in 2D, **Live 3D** to see a preview beside the layout, **3D Design** to place devices in 3D or **3D only** to inspect the assembly. Toggle **Labels** below the layout and in the 3D camera bar independently. Adjacent members of a group share one label with the group number, device count and total height. Groups with gaps keep individual labels and leave the intervening units visible. These choices apply to the current window. Save starting preferences with **Edit defaults…** in the view selector or under **Settings → Rack Studio**.
 
@@ -72,7 +72,7 @@ Rack Utilities can report cable clearance warnings for shallow guides. Tools sho
 
 **Layout** puts the catalog beside the mounting plan. **Live 3D** adds a preview on the left. The hardware catalog fills the remaining width. Choose **Sides** and **Labels** in the top 3D controls. **Replace** opens the same catalog filtered by device height. **3D only** hides the catalog and mounting plan. Drag to orbit, hold Shift and drag to pan, and scroll to zoom. **Front**, **Rear**, **Studio** and **Fit** provide fixed views and framing. Switch to **3D Design** to edit directly in the model.
 
-In **3D Design**, face the rack from the front or a slight angle. Drag hardware from the catalog onto the rails, or choose it and click a free unit. The hologram uses the device model and cassette configuration at the proposed position. Green means the full device fits. Red means it cannot be placed there. Blue highlights an installed device. A rail-aligned volume remains available when the model cannot be shown. The hologram is temporary and never appears in exports or saved designs. Drag an installed device to move it, or right-click it to edit its name, change supported settings or delete it. **Undo** and the layout share the same design. Drag with the middle mouse button to orbit while editing. Return to **Front** if the rails are hidden.
+In **3D Design**, select **Front** or **Rear** to edit the same rack units from either side. Looking at the rear does not create a second mounting layer. Drag hardware from the catalog onto the rails, or choose it and click a free unit. The hologram uses the device model and cassette configuration at the proposed position. Green means the full device fits. Red means it cannot be placed there. Blue highlights an installed device. A rail-aligned volume remains available when the model cannot be shown. The hologram is temporary and never appears in exports or saved designs. Drag an installed device to move it, or right-click it to edit its name, change supported settings or delete it. **Undo** and the layout share the same design. Drag with the middle mouse button to orbit while editing. Return to **Front** or **Rear** if the rails are hidden.
 
 Rack Studio shows the connection side of servers and SIEM appliances in the catalog, layout, 3D view and export. The vertical cable channels on standing racks face the switch ports and the backs of servers. The 3D designer, placement preview and exports use the same housing orientation. Rack Studio uses PSU socket markers where available and otherwise uses the mounting geometry and native model convention. In 3D the centre of a 1U face aligns with the printed number. A larger face is centred between the first and last numbers it covers.
 

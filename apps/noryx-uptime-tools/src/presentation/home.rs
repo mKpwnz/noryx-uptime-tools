@@ -103,23 +103,39 @@ pub(super) struct Home {
     filter: Option<Page>,
     search: Entity<input::TextInput>,
     command: Entity<input::TextInput>,
+    command_query: String,
+    command_index: usize,
+    command_scroll: gpui::ScrollHandle,
     overlay: Option<Overlay>,
     pub(super) pending_model: Option<Target>,
 }
 impl Home {
     pub(super) fn new(cx: &mut Context<Manager>) -> Self {
-        let mut field = |hint: &'static str| {
-            let input = cx.new(|cx| input::TextInput::new(cx, "").with_placeholder(hint));
-            cx.observe(&input, |_, _, cx| cx.notify()).detach();
-            input
-        };
+        let search =
+            cx.new(|cx| input::TextInput::new(cx, "").with_placeholder("Search recent work"));
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        let command = cx.new(|cx| input::TextInput::new(cx, "").with_placeholder("Find command…"));
+        cx.observe(&command, |this, input, cx| {
+            let query = input.read(cx).value();
+            let home = &mut this.home;
+            if query != home.command_query {
+                query.clone_into(&mut home.command_query);
+                home.command_index = 0;
+                home.command_scroll.scroll_to_item(0);
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             pins: scrollbars::ScrollState::new(),
             history_path: None,
             recent: Vec::new(),
             filter: None,
-            search: field("Search recent work"),
-            command: field("Find command…"),
+            search,
+            command,
+            command_query: String::new(),
+            command_index: 0,
+            command_scroll: gpui::ScrollHandle::new(),
             overlay: None,
             pending_model: None,
         }
@@ -449,6 +465,7 @@ mod tests {
     #[cfg(windows)]
     #[gpui::test]
     fn home_islands_and_controls_fit_window(cx: &mut TestAppContext) {
+        cx.update(super::input::bind);
         let (view, cx) = editor_regression::fixture(cx);
         view.update(cx, |v, _| {
             v.page = Page::Home;
@@ -509,24 +526,59 @@ mod tests {
                 px(height - 40.)
             );
             assert!((start.size.width - px((width * 0.27).clamp(350., 540.))).abs() < px(1.));
-            assert!(cx.debug_bounds("tools-window-controls").unwrap().right() <= px(width));
+            let controls = cx.debug_bounds("tools-window-controls").unwrap();
+            let search = cx.debug_bounds("find-command").unwrap();
+            assert!(search.right() < controls.left() && controls.right() <= px(width));
             assert!(cx.debug_bounds("menu-updates").unwrap().top() > resume.bottom());
         }
-        assert!(cx.debug_bounds("find-command").is_none());
+        let find = cx.debug_bounds("find-command").unwrap();
         cx.simulate_keystrokes("ctrl-k");
+        editor_regression::draw(&view, cx);
+        let initial = cx.debug_bounds("command-panel").unwrap();
+        cx.simulate_keystrokes("up");
+        view.read_with(cx, |v, cx| {
+            assert_eq!(v.home.command_index + 1, v.commands(cx).len())
+        });
+        cx.simulate_keystrokes("down down");
+        view.read_with(cx, |v, _| assert_eq!(v.home.command_index, 1));
+        cx.simulate_keystrokes("r a c k");
+        editor_regression::draw(&view, cx);
+        assert_eq!(cx.debug_bounds("command-panel").unwrap(), initial);
+        view.read_with(cx, |v, _| assert_eq!(v.home.command_index, 0));
+        view.read_with(cx, |v, cx| {
+            assert_eq!(v.home.command.read(cx).value(), "rack")
+        });
         view.read_with(cx, |v, _| assert!(v.home.overlay == Some(Overlay::Find)));
         editor_regression::draw(&view, cx);
         cx.simulate_keystrokes("escape");
         view.read_with(cx, |v, _| assert!(v.home.overlay.is_none()));
-        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_click(find.center(), Modifiers::default());
+        editor_regression::draw(&view, cx);
+        cx.simulate_keystrokes("s e t t i n g s x up down enter");
+        view.read_with(cx, |v, cx| {
+            assert!(v.commands(cx).is_empty() && v.home.overlay.is_some())
+        });
+        cx.simulate_keystrokes("backspace");
         view.update(cx, |v, cx| {
             assert!(v.home.overlay == Some(Overlay::Find));
-            v.home
-                .command
-                .update(cx, |field, cx| field.set_value("settings", cx));
+            assert_eq!(v.home.command.read(cx).value(), "settings");
             assert_eq!(v.commands(cx).len(), 1);
         });
         editor_regression::draw(&view, cx);
+        cx.simulate_keystrokes("ctrl-a s");
+        let index = view.read_with(cx, |v, cx| {
+            v.commands(cx)
+                .iter()
+                .position(|(page, _)| *page == Page::Settings)
+                .unwrap()
+        });
+        assert!(index > 0);
+        for _ in 0..index {
+            cx.simulate_keystrokes("down");
+        }
+        view.read_with(cx, |v, cx| {
+            assert!(v.commands(cx)[v.home.command_index].0 == Page::Settings);
+        });
         cx.simulate_keystrokes("enter");
         view.read_with(cx, |v, _| {
             assert!(v.page == Page::Settings && v.home.overlay.is_none())

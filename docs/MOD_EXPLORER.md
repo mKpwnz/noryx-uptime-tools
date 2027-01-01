@@ -1,4 +1,4 @@
-# Mod Explorer and snapshot analysis · v0.2.0-rc1
+# Mod Explorer and snapshot analysis · v0.2.0-rc3
 
 **Mod Explorer** now computes face normals for GLB parts that omit them. Modular Collection previews such as MC-B11 retain the original textures and colours.
 
@@ -13,7 +13,7 @@ An individual Steam Workshop link appears in Details when its ID can be resolved
 
 ## Vanilla models
 
-Choose **Vanilla**, expand a category and select a product. **Uptime model** means the viewer is showing the installed game’s original static geometry. Studio lighting and the appearance of materials such as perforated metal may differ from the game. **SDK sketch** uses the dimensions and connector counts supplied by the SDK. It illustrates the layout. Items without a verified shape have a technical preview.
+Choose **Vanilla**, expand a category and select a product. For rack hardware, **Properties** reuses the catalog image from Rack Studio. The 3D viewer resolves original Vanilla material textures at rack quality. **Uptime model** means the viewer is showing the installed game’s original static geometry. Studio lighting and the appearance of materials such as perforated metal may differ from the game. **SDK sketch** uses the dimensions and connector counts supplied by the SDK. It illustrates the layout. Items without a verified shape have a technical preview.
 
 Tools checks product identifiers and hardware details before opening the matching static model. For example, SIEM and a Security Gateway share a port layout, so the appliance type and rack height must also match. Cables show a labeled end where the connector can be identified. The cart and its kits appear separately.
 
