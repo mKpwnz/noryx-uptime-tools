@@ -518,5 +518,6 @@ fn parse_list(text: &str, hashes: &BTreeMap<String, String>) -> Result<Vec<Scena
     );
     Ok(result)
 }
+mod script_addition;
 #[cfg(test)]
 mod tests;

@@ -59,6 +59,56 @@ impl Plan {
         self.report["output_sha256"] = save::hash(&self.output_bytes).into();
         Ok(())
     }
+    pub fn verify_scripts(
+        &mut self,
+        approved: &BTreeSet<String>,
+        cache: &Path,
+        progress: crate::progress::Reporter<'_>,
+    ) -> Result<()> {
+        ensure!(
+            self.editor_mode && !approved.is_empty(),
+            "Approve Lua during review first."
+        );
+        let game = self.sdk.ancestors().nth(3).context("Missing game folder")?;
+        ensure!(
+            crate::platform::validator(game) == self.sdk,
+            "Choose the installed Uptime SDK."
+        );
+        let candidate = save::decode(self.output_bytes.clone())?;
+        let mut selection = crate::scenario::Selection::default();
+        for lock in &candidate.active {
+            let pack = self
+                .installed
+                .iter()
+                .find(|p| p.manifest.id == lock.id)
+                .context("Missing reviewed package")?;
+            ensure!(
+                lock.kinds == pack.manifest.kind,
+                "Package type mismatch for {}",
+                lock.id
+            );
+            selection.select(pack);
+            selection.packs.push(pack.clone());
+        }
+        let scripts: BTreeSet<_> = selection
+            .packs
+            .iter()
+            .filter(|p| p.manifest.uses_lua())
+            .map(|p| format!("{} v{}", p.manifest.id, p.manifest.version))
+            .collect();
+        ensure!(
+            &scripts == approved,
+            "The script list changed. Review the mods again."
+        );
+        selection.lua_allowed = true;
+        selection.verify_script_addition(game, cache, &candidate, progress)?;
+        self.verified_script_copy = Some(candidate.source_hash);
+        self.report["native_validation"] = "private_lua_load_and_reload".into();
+        self.report["approved_scripts"] = json!(approved);
+        self.report["script_initialization"] = "on_first_game_load".into();
+        Ok(())
+    }
+
     pub fn matches_source(&self, expected: &[u8]) -> bool {
         self.source_bytes == expected
     }

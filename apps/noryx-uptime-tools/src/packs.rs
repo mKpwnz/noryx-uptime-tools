@@ -65,7 +65,9 @@ pub fn scan(directory: &Path) -> Result<Vec<Pack>> {
         else {
             continue;
         };
-        let blocked = hardware_only(&path, &manifest).err().map(|e| e.to_string());
+        let blocked = editor_addition(&path, &manifest)
+            .err()
+            .map(|e| e.to_string());
         packs.push(Pack {
             path,
             aliases: Vec::new(),
@@ -157,10 +159,24 @@ pub fn locked(packs: &[Pack], active: &[ActivePack], sdk: &Path) -> Vec<Pack> {
     result
 }
 
+pub fn editor_addition(path: &Path, manifest: &Manifest) -> Result<()> {
+    if manifest.script.is_some() || manifest.kind.iter().any(|k| k == "script") {
+        ensure!(
+            manifest.kind == ["script"]
+                && manifest.content.is_empty()
+                && manifest.uses_lua()
+                && manifest.affects_gameplay,
+            "Only standalone Lua gameplay mods can be added. Mixed packs require a new run."
+        );
+        return Ok(());
+    }
+    hardware_only(path, manifest)
+}
+
 pub fn hardware_only(path: &Path, manifest: &Manifest) -> Result<()> {
     ensure!(
         manifest.kind == ["content"] && manifest.content.iter().any(|c| c == "hardware"),
-        "No hardware to add. Scenario-only packs need a new run; script migration is unsupported."
+        "No hardware to add. Scenario-only packs require a new run."
     );
     ensure!(
         manifest
@@ -402,6 +418,31 @@ pub fn active(pack: &Pack, validation: &Validation) -> Result<ActivePack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_accepts_only_standalone_lua_beside_hardware() {
+        let path = Path::new("unused");
+        let mut pack: Manifest = serde_json::from_value(serde_json::json!({
+            "id":"example.script", "version":"1.0.0", "kind":["script"], "affects_gameplay":true,
+            "script":{"runtime":"lua","entry":"logic/main.lua"}
+        }))
+        .unwrap();
+        assert!(editor_addition(path, &pack).is_ok());
+        assert!(hardware_only(path, &pack).is_err());
+        pack.content.push("scenarios".into());
+        assert!(editor_addition(path, &pack).is_err());
+        pack.content.clear();
+        pack.kind.push("content".into());
+        assert!(editor_addition(path, &pack).is_err());
+        pack.kind.pop();
+        pack.script.as_mut().unwrap()["entry"] = "../main.lua".into();
+        assert!(editor_addition(path, &pack).is_err());
+        pack.script = None;
+        assert!(editor_addition(path, &pack).is_err());
+        pack.kind = vec!["content".into()];
+        pack.content = vec!["scenarios".into()];
+        assert!(editor_addition(path, &pack).is_err());
+    }
 
     #[test]
     fn hardware_bundles_with_optional_scenarios_are_allowed_but_global_content_is_not() {

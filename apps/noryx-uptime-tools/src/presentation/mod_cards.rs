@@ -56,6 +56,12 @@ impl Manager {
             "Registered in this snapshot".into()
         } else if let Some(reason) = &pack.blocked {
             reason.clone()
+        } else if pack.manifest.uses_lua() {
+            if queued {
+                "Lua · Pending approval during review".into()
+            } else {
+                "Lua · Starts when you load the new snapshot in Uptime".into()
+            }
         } else if queued {
             "Added to the planned variant".into()
         } else if pack.manifest.content.iter().any(|c| c == "scenarios") {
