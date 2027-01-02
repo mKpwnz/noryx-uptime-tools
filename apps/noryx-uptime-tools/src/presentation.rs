@@ -555,7 +555,7 @@ impl Manager {
         cx.notify();
     }
 
-    fn preview(&mut self, cx: &mut Context<Self>) {
+    fn preview(&mut self, scripts: BTreeSet<String>, cx: &mut Context<Self>) {
         if self.is_busy() || !self.editor_ready() {
             return;
         }
@@ -609,6 +609,14 @@ impl Manager {
                 plan.matches_source(&expected),
                 "Source changed; select the snapshot again"
             );
+            if plan.selected.iter().any(|p| p.manifest.uses_lua()) {
+                let cache = crate::avatars::cache_directory()
+                    .ok_or_else(|| anyhow::anyhow!("No local cache for private Lua verification"))?
+                    .with_file_name("runs");
+                plan.verify_scripts(&scripts, &cache, &|message| {
+                    let _ = progress.try_send(message.to_owned());
+                })?;
+            }
             plan.report["editor_title"] = title.into();
             Ok::<_, anyhow::Error>(plan)
         });
