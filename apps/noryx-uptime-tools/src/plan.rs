@@ -25,6 +25,7 @@ pub struct Plan {
     edited_cash: Option<i64>,
     editor_mode: bool,
     beta_edits: Vec<save::editing::Edit>,
+    verified_script_copy: Option<String>,
 }
 
 pub struct AutoVariant {
@@ -122,6 +123,12 @@ pub fn prepare_changes(
     selected_ids: &[String],
     removal_ids: &[String],
 ) -> Result<Plan> {
+    ensure!(
+        !installed
+            .iter()
+            .any(|p| selected_ids.contains(&p.manifest.id) && p.manifest.uses_lua()),
+        "Use Savegame editor to review and approve Lua scripts."
+    );
     prepare_changes_with_progress(source, sdk, installed, selected_ids, removal_ids, &|_| {})
 }
 
@@ -193,7 +200,7 @@ pub fn prepare_changes_with_progress(
             let pack = *index
                 .get(id.as_str())
                 .with_context(|| format!("Not installed: {id}"))?;
-            packs::hardware_only(&pack.path, &pack.manifest)?;
+            packs::editor_addition(&pack.path, &pack.manifest)?;
             Ok(pack.clone())
         })
         .collect::<Result<_>>()?;
@@ -284,6 +291,7 @@ pub fn prepare_changes_with_progress(
         edited_cash: None,
         editor_mode: false,
         beta_edits: Vec::new(),
+        verified_script_copy: None,
     })
 }
 
@@ -309,6 +317,7 @@ pub fn prepare_cash(source: &Path, amount: i64) -> Result<Plan> {
         edited_cash: Some(amount),
         editor_mode: true,
         beta_edits: Vec::new(),
+        verified_script_copy: None,
     })
 }
 pub fn automatic_edited_output(source: &Path, title: &str) -> Result<AutoVariant> {
@@ -478,6 +487,13 @@ pub fn commit_with_progress(
         fresh.output_bytes == plan.output_bytes,
         "Pack or save changed since preview"
     );
+    if fresh.selected.iter().any(|p| p.manifest.uses_lua()) {
+        ensure!(
+            plan.editor_mode
+                && plan.verified_script_copy.as_ref() == Some(&save::hash(&fresh.output_bytes)),
+            "Review and verify this snapshot with Lua permission before saving."
+        );
+    }
     persist_verified(plan, output, title, progress)
 }
 
@@ -573,12 +589,13 @@ fn persist_verified(
         None
     };
     let mut report = plan.report.clone();
-    report["status"] = if report["scope"] == "rack_placement" {
-        "verified_native_reload"
-    } else {
-        "staged_pending_native_load"
-    }
-    .into();
+    report["status"] =
+        if report["scope"] == "rack_placement" || plan.verified_script_copy.is_some() {
+            "verified_native_reload"
+        } else {
+            "staged_pending_native_load"
+        }
+        .into();
     report["output"] = json!(output);
     report["backup"] = json!(backup);
     report["thread_metadata_preserved"] = json!(plan.source_metadata.is_some());

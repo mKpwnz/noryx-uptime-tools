@@ -2,7 +2,7 @@
 
 Design racks in 3D, manage Uptime snapshots and explore installed hardware. Start a scenario or configure a sandbox with your own map, budget and EDD.
 
-[Downloads](https://github.com/mKpwnz/noryx-uptime-tools/releases/latest) · [What’s new in v0.2.1](docs/RELEASE_NOTES.md) · [Handbook](https://noryx.mkpwnz.de/tools) · [Roadmap](docs/ROADMAP.md)
+[Downloads](https://github.com/mKpwnz/noryx-uptime-tools/releases/latest) · [What’s new in v0.2.2](docs/RELEASE_NOTES.md) · [Handbook](https://noryx.mkpwnz.de/tools) · [Roadmap](docs/ROADMAP.md)
 
 **Both macOS builds are experimental.** See the [platform notes](docs/PLATFORMS.md) before downloading.
 
@@ -52,6 +52,7 @@ Choose a savegame and snapshot in **Savegame editor**. Its sidebar then shows Ge
 
 - Find savegames by name, map or scenario; compare save dates and customer counts.
 - Edit a title or balance, and add or remove compatible hardware mods.
+- [Add standalone Lua gameplay mods](docs/RUNS_AND_COMPATIBILITY.md#add-a-script-to-an-existing-snapshot) such as Auto Accept Contracts to a compatible Uptime 0.2.2 snapshot. Review all scripts before allowing Uptime to test a private copy. Load the new snapshot in the game to initialize them.
 - Explore **BETA** service settings/unlocks, hardware and installed parts, network, customers and offline diagnostics.
 - Unlock each field explicitly, stage its value and review all confirmed edits together.
 - Save a separate modded snapshot with a verified backup and receipt. Your source stays unchanged.
@@ -91,7 +92,7 @@ Settings offers System, Light and Dark appearance. Returning to savegames clears
 
 ## Updates
 
-A compact blue update action appears when a newer version is available. It opens a dedicated page with formatted release notes, including skipped versions. **Update and restart** explicitly starts installation to the latest stable version. Manual checks live in **Settings → About → App updates**. macOS currently requires manual downloads. On Windows v0.1.3 and earlier, download v0.2.1 manually. If an older client cannot complete its update, use **Open downloads** where available or download the matching release file manually, close the old app and replace it. Updating the app does not change your savegames.
+A compact blue update action appears when a newer version is available. It opens a dedicated page with formatted release notes, including skipped versions. **Update and restart** explicitly starts installation to the latest stable version. Manual checks live in **Settings → About → App updates**. macOS currently requires manual downloads. On Windows v0.1.3 and earlier, download v0.2.2 manually. If an older client cannot complete its update, use **Open downloads** where available or download the matching release file manually, close the old app and replace it. Updating the app does not change your savegames.
 
 ## Compatibility and important notes
 
@@ -99,10 +100,10 @@ Check [Releases](https://github.com/mKpwnz/noryx-uptime-tools/releases) for the 
 
 | Platform | Download | Requirements and limits |
 | --- | --- | --- |
-| Windows x64 | `noryx-uptime-tools-v0.2.1-windows-x64.exe` | DirectX, Uptime 0.2.1 or 0.2.2 and matching native tools |
-| Linux x86-64 | `noryx-uptime-tools-v0.2.1-linux-x64.AppImage` | [glibc 2.43+](docs/PLATFORMS.md#linux-appimage-compatibility), Vulkan, X11/Wayland and native Linux game tools. Game integration unverified |
-| macOS Apple Silicon | `noryx-uptime-tools-v0.2.1-macos-arm64.dmg` | **EXPERIMENTAL**; macOS 14+, Metal GPU |
-| macOS Intel | `noryx-uptime-tools-v0.2.1-macos-x64.dmg` | **EXPERIMENTAL**; macOS 14+, Metal GPU |
+| Windows x64 | `noryx-uptime-tools-v0.2.2-windows-x64.exe` | DirectX, Uptime 0.2.1 or 0.2.2 and matching native tools |
+| Linux x86-64 | `noryx-uptime-tools-v0.2.2-linux-x64.AppImage` | [glibc 2.43+](docs/PLATFORMS.md#linux-appimage-compatibility), Vulkan, X11/Wayland and native Linux game tools. Game integration unverified |
+| macOS Apple Silicon | `noryx-uptime-tools-v0.2.2-macos-arm64.dmg` | **EXPERIMENTAL**; macOS 14+, Metal GPU |
+| macOS Intel | `noryx-uptime-tools-v0.2.2-macos-x64.dmg` | **EXPERIMENTAL**; macOS 14+, Metal GPU |
 
 **Both Mac builds are experimental, ad-hoc signed and not Apple-notarized. Desktop/game integration is unverified; startup or rendering may fail.** Packaging checks do not certify a usable Mac desktop session. [Platform details](docs/PLATFORMS.md).
 

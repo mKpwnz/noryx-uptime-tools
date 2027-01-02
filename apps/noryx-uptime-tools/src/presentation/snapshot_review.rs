@@ -18,6 +18,31 @@ impl Manager {
         cx.notify();
     }
 
+    fn review_scripts(&self) -> BTreeSet<String> {
+        if !self
+            .installed
+            .iter()
+            .any(|p| self.additions.contains(&p.manifest.id) && p.manifest.uses_lua())
+        {
+            return BTreeSet::new();
+        }
+        let mut scripts: BTreeSet<_> = self
+            .installed
+            .iter()
+            .filter(|p| self.additions.contains(&p.manifest.id) && p.manifest.uses_lua())
+            .map(|p| format!("{} v{}", p.manifest.id, p.manifest.version))
+            .collect();
+        if let Some(save) = &self.loaded {
+            scripts.extend(
+                save.active
+                    .iter()
+                    .filter(|p| p.kinds.iter().any(|k| k == "script"))
+                    .map(|p| format!("{} v{}", p.id, p.version)),
+            );
+        }
+        scripts
+    }
+
     fn review_lines(&self) -> Vec<String> {
         let mut lines = self.editor_change_labels();
         for id in &self.additions {
@@ -54,7 +79,21 @@ impl Manager {
         let target = draft
             .map(|(title, _)| title)
             .unwrap_or_else(|error| error.to_string());
-        let lines = self.review_lines();
+        let scripts = self.review_scripts();
+        let mut lines = self.review_lines();
+        let count = lines.len();
+        let (button, hint) = if scripts.is_empty() {
+            (
+                "Confirm review",
+                "Review checks these changes. Saving later creates a new copy and backs up the unchanged original.",
+            )
+        } else {
+            lines.extend(scripts.iter().map(|s| format!("Run Lua · {s}")));
+            (
+                "Allow Lua & review",
+                "Uptime will run all listed scripts on a private copy. Only allow trusted mods. New scripts initialize in game. Modded runs lose achievements.",
+            )
+        };
         let mut summary = div()
             .id("review-staged-values")
             .flex()
@@ -73,31 +112,61 @@ impl Manager {
                     .child(ui.label(line.clone(), TEXT, 14.)),
             );
         }
-        div().flex().flex_col().gap_3()
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
             .debug_selector(|| "snapshot-review-summary".into())
-            .child(div().rounded(px(6.)).bg(ui.rgb(ACCENT_BG)).p_3()
-                .child(ui.label("Combined snapshot plan", ACCENT_TEXT, 14.).font_weight(FontWeight::SEMIBOLD))
-                .child(ui.label("Review checks these changes. Saving later creates a new copy and backs up the unchanged original.", TEXT, 13.).mt_1()))
+            .child(
+                div()
+                    .rounded(px(6.))
+                    .bg(ui.rgb(ACCENT_BG))
+                    .p_3()
+                    .child(
+                        ui.label("Combined snapshot plan", ACCENT_TEXT, 14.)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(ui.label(hint, TEXT, 13.).mt_1()),
+            )
             .child(ui.meta(format!("Original · {original}")))
             .child(ui.label(format!("New snapshot · {target}"), TEXT, 14.))
-            .child(ui.meta(format!("Staged changes · {}", lines.len())))
+            .child(ui.meta(format!("Staged changes · {}", count)))
             .child(summary)
-            .child(div().flex().items_center().justify_end().gap_2()
-                .child(ui.button("cancel-snapshot-review", "Cancel", false, true)
-                    .debug_selector(|| "cancel-snapshot-review".into())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.review_open = false;
-                        cx.notify();
-                    })))
-                .child(ui.icon_button("confirm-snapshot-review", IconName::CheckList, "Confirm review", true, valid)
-                    .debug_selector(|| "confirm-snapshot-review".into())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.review_open && this.page == Page::ModManager {
-                            this.review_open = false;
-                            this.preview(cx);
-                            cx.notify();
-                        }
-                    }))))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        ui.button("cancel-snapshot-review", "Cancel", false, true)
+                            .debug_selector(|| "cancel-snapshot-review".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.review_open = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        ui.icon_button(
+                            "confirm-snapshot-review",
+                            IconName::CheckList,
+                            button,
+                            true,
+                            valid,
+                        )
+                        .debug_selector(|| "confirm-snapshot-review".into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.review_open
+                                && this.page == Page::ModManager
+                                && scripts == this.review_scripts()
+                            {
+                                this.review_open = false;
+                                this.preview(scripts.clone(), cx);
+                                cx.notify();
+                            }
+                        })),
+                    ),
+            )
     }
 }
 

@@ -1221,6 +1221,36 @@ impl Save {
         }
         Ok(())
     }
+    pub(crate) fn check_script_load(&self, loaded: &Self) -> Result<()> {
+        ensure!(
+            self.raw[4] == loaded.raw[4] && self.summary == loaded.summary,
+            "Uptime changed the save version or progress during Lua verification. Save a separate copy in the installed game first."
+        );
+        let mut expected = self.mods.clone();
+        let host = field(&loaded.mods, "script_host")?;
+        ensure!(
+            host.as_str().is_some_and(|s| !s.is_empty()),
+            "Missing native script host"
+        );
+        if field(&expected, "script_host")?.as_str() == Some("") {
+            set(&mut expected, "script_host", host.clone())?;
+        }
+        compare_registry_fields(&expected, &loaded.mods, "the mod registry", false)?;
+        let before = self.section("mod_runtime")?;
+        let after = loaded.section("mod_runtime")?;
+        let old = field(&before, "mods")?
+            .as_array()
+            .context("Invalid original script state")?;
+        let current = field(&after, "mods")?
+            .as_array()
+            .context("Invalid native script state")?;
+        ensure!(
+            old.len() <= self.active.len() && old.iter().all(|row| current.contains(row)),
+            "An existing script changed state or disappeared. No snapshot was written."
+        );
+        Ok(())
+    }
+
     pub fn section(&self, key: &str) -> Result<Value> {
         let &(begin, end) = self
             .spans

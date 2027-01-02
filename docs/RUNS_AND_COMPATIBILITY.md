@@ -1,4 +1,4 @@
-# New runs, catalog and save compatibility · 0.1.12
+# New runs, catalog and save compatibility · 0.2.2
 
 ## Start a game
 
@@ -18,7 +18,20 @@ The installed SDK and runner must accept the selected mods. Tools supports conte
 
 For **Auto LACP**, choose a scenario first. Find the desired version in **Installed mods** and click **+ Add**. When both Local and Workshop copies exist, **Use copy** replaces the selection for that ID. Verify the source and version under **In this run** and in the Lua list before choosing **Allow Lua for this run**. If the scenario requires a specific version, an incompatible copy blocks creation.
 
-Standalone scripts can add behavior to a new run. They do not appear in the scenario picker and cannot be added to an existing snapshot through the hardware editor.
+Standalone scripts do not appear in the scenario picker. To add one to a compatible **existing snapshot**, use **Savegame editor → Mods**. This option is separate from **New run**.
+
+### Add a script to an existing snapshot
+
+1. Use a snapshot from your installed Uptime version. For older worlds, first load and save a separate copy in Uptime 0.2.2. Install the required packs and refresh your mod list.
+2. Select your snapshot, open **Mods**, choose the standalone Lua mod and select **Review changes**. Check the names and versions on every **Run Lua** line. Both existing and newly added scripts will run on a private copy.
+3. Choose **Allow Lua & review** only for trusted mods. The installed runner loads the candidate and then reloads its own result. A missing dependency, changed package, disabled script, incompatible format or changed existing script state stops the operation.
+4. Choose **Save snapshot**, then open the new snapshot in Uptime. Uptime initializes the added scripts on first load. Save once in game before using features that require initialized scripts, including Rack Studio placement.
+
+For **Auto Accept Contracts**, enable **Dashboard → Auto Accept Contracts → Accept new orders** as host. It starts disabled. Adding a gameplay mod disables achievements, leaderboard scores and Steam statistics for that run.
+
+The editor writes only the mod registry for a script addition. No runtime data from the private check is copied into the published snapshot. Script removal, scenario replacement and adding mixed content/script mods are unsupported. The command-line staging commands remain hardware-only.
+
+### New run permissions
 
 The selection and script consent apply only to this run. Changing a pack revokes consent. After creation, the selected packs are cleared. Tools has no Lua interpreter. Uptime initializes the selected scripts with their default settings during creation and verification. The game continues running them when you play. Keep the matching versions installed. Creation stops if Uptime reports a disabled script, a different package set or a changed hash. A successful load at time zero does not test later script events.
 
@@ -39,7 +52,7 @@ The Uptime 0.2.2 runner returned 118 products in 15 product families. SDK bases 
 | 32 | Recognized named built-in saves can request a private native upgrade. Structure checked read-only. Successful conversion depends on the installed loader and remains unverified. |
 | 48–66 | Eligible legacy saves only. Offer an explicit compatible copy via the installed native loader. |
 | 67–68 | Existing named layouts with the core section checks. |
-| 69–74 | Require the modern layout. Native tests covered Uptime 0.2.1 (69) and 0.2.2 (70). Other versions in this range were tested with generated structures only. |
+| 69–74 | Require the modern layout. Native tests covered Uptime 0.2.1 (69) and 0.2.2 (70 and 71). Other versions in this range were tested with generated structures only. |
 | 75–254 | Inspect bounded named data. For editing, require the modern structure and a private Vanilla create/load/save check with the same numeric version from the installed game. |
 | 255 | Inspection only where decodable. |
 | Other or invalid | No write access. Never substitute a different header. |

@@ -320,7 +320,7 @@ pub(super) fn schedule(handle: ManagerWindow, folder: PathBuf, cx: &mut App) {
                         this.editor.section = editor_ui::Section::General;
                         this.editor_demo_values(window,cx);
                     }
-                    if stage == "08-editor-review" { this.preview(cx); }
+                    if stage == "08-editor-review" { this.preview(Default::default(), cx); }
                     if stage == "11-edited-snapshot-created" { this.save_variant(cx); }
                     if stage == "07-license-notification" {
                         this.settings_section = settings::Section::About;

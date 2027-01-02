@@ -48,7 +48,7 @@ impl CatalogIndex {
             let mut origins = BTreeMap::new();
             for entry in &mut catalog.packages {
                 let p = &mut entry.pack;
-                p.blocked = packs::hardware_only(&p.path, &p.manifest)
+                p.blocked = packs::editor_addition(&p.path, &p.manifest)
                     .err()
                     .map(|e| e.to_string());
                 let label = if p

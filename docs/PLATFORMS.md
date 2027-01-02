@@ -2,7 +2,7 @@
 
 | Platform | Current development status |
 | --- | --- |
-| Windows x64 | [Uptime 0.2.1 and 0.2.2 native checks](RUNS_AND_COMPATIBILITY.md) cover CSIM 69 and 70, scenario creation, the catalog and custom sandboxes. Earlier checks are in VALIDATION.md. |
+| Windows x64 | [Uptime 0.2.1 and 0.2.2 native checks](RUNS_AND_COMPATIBILITY.md) cover CSIM 69, 70 and 71, scenario creation, the catalog and custom sandboxes. Earlier checks are in VALIDATION.md. |
 | Linux x86-64 | v0.1.4, v0.1.5 and v0.1.12 AppImages require glibc 2.43+, X11 or Wayland and Vulkan. Native Linux game/SDK integration remains unverified. |
 | macOS Apple Silicon (ARM64) | **EXPERIMENTAL** package target. macOS 14+, Metal GPU, ad-hoc signed and not notarized. Native GUI/game/SDK integration unverified; startup/rendering may fail. Manual updates only. |
 | macOS Intel (x64) | **EXPERIMENTAL** package target with the same requirements and limitations. Separate DMG containing NORYXUptimeTools.app, built on the existing Intel runner. |
@@ -38,6 +38,6 @@ Startup briefly supplies a host-first library search path to the process loader,
 
 Mac desktop rendering requires an available Metal GPU in the interactive app session. Installing Xcode's Metal compiler alone does not provide a GPU. Separate ARM64 and Intel packaging jobs build the experimental packages. Native CLI/asset and signing checks remain separate from GUI/game compatibility. An Intel runner can cross-compile ARM64 but cannot validate that app by running it natively.
 
-The v0.2.1 downloads use versioned filenames for all four platforms. Updaters that require a fixed filename need a manual download. Local dev paths remain fixed. Complete notices are a separate versioned release file opened through Settings/About/View licenses.
+The v0.2.2 downloads use versioned filenames for all four platforms. Updaters that require a fixed filename need a manual download. Local dev paths remain fixed. Complete notices are a separate versioned release file opened through Settings/About/View licenses.
 
 macOS native runner lookup includes `Uptime.app/Contents/MacOS/bin/aarch64-apple-darwin/sim-runner` and the Intel `x86_64-apple-darwin` counterpart, starting from the Steam game installation directory. Selecting a bundle root also supports `Contents/MacOS/bin/<target>/sim-runner`; legacy `bin/<target>/sim-runner` and unqualified bundle runner layouts remain recognized. Only the matching target architecture is selected. Synthetic path tests cover both architectures and paths containing spaces without launching any game process; the reported user installation still requires native testing.
